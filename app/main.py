@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Literal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -137,6 +137,51 @@ def require_job(connection, job_id):
 def list_jobs():
     with db.connect() as connection:
         return [db.job_dict(row) for row in connection.execute('SELECT * FROM jobs ORDER BY uploaded_at DESC, id DESC')]
+
+
+class JobSelection(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+class BulkAction(JobSelection):
+    action: Literal['retry', 'now', 'night', 'unconfirm', 'delete']
+
+
+@app.post('/api/jobs/bulk')
+def bulk_jobs(selection: BulkAction):
+    processed, skipped, deleted = [], [], []
+    with db.connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        for job_id in dict.fromkeys(selection.ids):
+            row = connection.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+            reason = None
+            if row is None:
+                reason = 'Foto nicht gefunden'
+            elif row['status'] == 'processing':
+                reason = 'Foto wird gerade verarbeitet'
+            elif selection.action == 'retry' and row['status'] not in ('review', 'failed'):
+                reason = 'Nur fehlerhafte oder noch zu prüfende Fotos können erneut ausgelesen werden'
+            elif selection.action in ('now', 'night') and row['status'] != 'queued':
+                reason = 'Zeitplanung ist nur für wartende Fotos möglich'
+            elif selection.action == 'unconfirm' and row['status'] != 'confirmed':
+                reason = 'Foto ist nicht bestätigt'
+            if reason:
+                skipped.append({'id': job_id, 'reason': reason})
+                continue
+            if selection.action == 'retry':
+                connection.execute("UPDATE jobs SET status='queued',error=NULL,started_at=NULL,finished_at=NULL,warnings_acknowledged=0 WHERE id=?", (job_id,))
+            elif selection.action in ('now', 'night'):
+                connection.execute('UPDATE jobs SET mode=? WHERE id=?', (selection.action, job_id))
+            elif selection.action == 'unconfirm':
+                connection.execute("UPDATE jobs SET status='review',warnings_acknowledged=0 WHERE id=?", (job_id,))
+            else:
+                connection.execute('DELETE FROM jobs WHERE id=?', (job_id,))
+                deleted.append(row['id'])
+            processed.append(job_id)
+    for job_id in deleted:
+        for suffix in ('.jpg', '.original'):
+            (db.data_dir() / 'photos' / (job_id + suffix)).unlink(missing_ok=True)
+    return {'processed': processed, 'skipped': skipped}
 
 
 @app.get('/api/stats')
@@ -332,11 +377,34 @@ def csv_safe(value):
 
 @app.get('/api/export.csv')
 def export(confirmed_only: bool = True):
+    return export_csv(confirmed_only)
+
+
+class ExportSelection(JobSelection):
+    confirmed_only: bool = False
+
+
+@app.post('/api/export.csv')
+def export_selected(selection: ExportSelection):
+    return export_csv(selection.confirmed_only, list(dict.fromkeys(selection.ids)))
+
+
+def export_csv(confirmed_only=True, ids=None):
     output = io.StringIO(newline='')
     writer = csv.writer(output, delimiter=';')
     writer.writerow(['Foto-ID', 'Dateiname', 'Aufnahmezeit', 'Zeitquelle', 'Uploadzeit', 'Zählertyp', 'Zählernummer', 'Register', 'Zählerstand', 'Einheit', 'Status', 'Hinweise', 'Dokumenttyp', 'Zählerposition', 'Ablesedatum auf Beleg', 'Dateiname-Zählerhinweis', 'Prüfhinweise'])
     with db.connect() as connection:
-        rows = connection.execute('SELECT * FROM jobs' + (" WHERE status='confirmed'" if confirmed_only else '') + ' ORDER BY uploaded_at,id')
+        conditions, parameters = [], []
+        if confirmed_only:
+            conditions.append("status='confirmed'")
+        if ids is not None:
+            conditions.append('id IN (' + ','.join('?' for _ in ids) + ')')
+            parameters.extend(ids)
+            count = connection.execute('SELECT COUNT(*) FROM jobs WHERE id IN (' + ','.join('?' for _ in ids) + ')', ids).fetchone()[0]
+            if count != len(ids):
+                raise HTTPException(409, 'Die Auswahl enthält inzwischen gelöschte Fotos. Liste aktualisieren und erneut exportieren.')
+        where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
+        rows = connection.execute('SELECT * FROM jobs' + where + ' ORDER BY uploaded_at,id', parameters)
         for row in rows:
             job = db.job_dict(row)
             for position, meter in enumerate(job['meters'] or [{}], 1):

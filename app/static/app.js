@@ -8,6 +8,12 @@
     editingId: null,
     settings: null,
     uploading: false,
+    sort: "newest",
+    page: 1,
+    pageSize: 25,
+    selected: new Set(),
+    bulkRunning: false,
+    jobsSignature: "",
   };
   const labels = {
     queued: "Ausstehend",
@@ -23,7 +29,7 @@
     unknown: "Unbekannt",
   };
   const el = {
-    list: $("#jobList"),
+    list: $("#jobTableBody"),
     empty: $("#emptyState"),
     messages: $("#uploadMessages"),
     progress: $("#uploadProgress"),
@@ -31,6 +37,7 @@
     progressText: $("#progressText"),
     settings: $("#settingsDialog"),
     edit: $("#editDialog"),
+    bulkMessages: $("#bulkMessages"),
   };
   const metersOf = (job) =>
     Array.isArray(job.meters)
@@ -81,17 +88,13 @@
       timeStyle: "medium",
     }).format(date);
   }
-  function readingsText(meters) {
-    return (
-      meters
-        .flatMap((meter) =>
-          (meter.readings || [])
-            .filter((row) => row && row.value != null)
-            .map((row) =>
-              `${meter.meter_number ? meter.meter_number + ": " : ""}${row.register ? row.register + " " : ""}${row.value} ${row.unit || ""}`.trim(),
-            ),
-        )
-        .join(" · ") || "Noch keine Werte"
+  function readingsLines(meters) {
+    return meters.flatMap((meter) =>
+      (meter.readings || [])
+        .filter((row) => row && row.value != null)
+        .map((row) =>
+          `${row.register ? row.register + ": " : ""}${row.value} ${row.unit || ""}`.trim(),
+        ),
     );
   }
   function badge(value, kind) {
@@ -114,8 +117,7 @@
     box.append(title, list);
     return box;
   }
-  function renderJobs() {
-    el.list.replaceChildren();
+  function filteredSortedJobs() {
     const query = state.search.toLocaleLowerCase("de");
     const jobs = state.jobs.filter((job) => {
       const meters = metersOf(job);
@@ -141,18 +143,103 @@
         searchable.includes(query)
       );
     });
+    jobs.sort((a, b) => {
+      if (state.sort === "name")
+        return (a.filename || "").localeCompare(b.filename || "", "de", {
+          sensitivity: "base",
+        });
+      const direction = state.sort === "oldest" ? 1 : -1;
+      return direction * String(a.uploaded_at || "").localeCompare(String(b.uploaded_at || ""));
+    });
+    return jobs;
+  }
+  function allWarnings(job) {
+    return [
+      ...(job.warnings || []),
+      ...metersOf(job).flatMap((meter) => meter.warnings || []),
+    ];
+  }
+  function appendLines(container, lines, emptyText) {
+    if (!lines.length) {
+      container.textContent = emptyText;
+      container.classList.add("muted-cell");
+      return;
+    }
+    lines.forEach((line) => {
+      const item = document.createElement("span");
+      item.textContent = line;
+      container.append(item);
+    });
+  }
+  function updateSelectionControls(filtered, pageJobs) {
+    const count = state.selected.size;
+    const filteredIds = new Set(filtered.map((job) => job.id));
+    const hiddenCount = Array.from(state.selected).filter(
+      (id) => !filteredIds.has(id),
+    ).length;
+    $("#selectionCount").textContent = `${count} ausgewählt${hiddenCount ? ` (${hiddenCount} außerhalb des Filters)` : ""}`;
+    $("#selectFilteredButton").disabled = !filtered.length || state.bulkRunning;
+    $("#clearSelectionButton").disabled = !count || state.bulkRunning;
+    document
+      .querySelectorAll("[data-bulk-action], #exportSelectionButton")
+      .forEach((button) => {
+        button.disabled = !count || state.bulkRunning;
+      });
+    const pageIds = pageJobs.map((job) => job.id);
+    const selectedOnPage = pageIds.filter((id) => state.selected.has(id)).length;
+    const checkbox = $("#selectPageCheckbox");
+    checkbox.disabled = !pageIds.length || state.bulkRunning;
+    checkbox.checked = Boolean(pageIds.length && selectedOnPage === pageIds.length);
+    checkbox.indeterminate = selectedOnPage > 0 && selectedOnPage < pageIds.length;
+  }
+  function renderJobs() {
+    el.list.replaceChildren();
+    const jobs = filteredSortedJobs();
+    const pageCount = Math.max(1, Math.ceil(jobs.length / state.pageSize));
+    state.page = Math.min(state.page, pageCount);
+    const start = (state.page - 1) * state.pageSize;
+    const pageJobs = jobs.slice(start, start + state.pageSize);
     el.empty.hidden = jobs.length > 0;
-    jobs.forEach((job) => {
+    $("#jobList").hidden = !jobs.length;
+    $("#pagination").hidden = !jobs.length;
+    $("#pageInfo").textContent = jobs.length
+      ? `${start + 1}–${Math.min(start + state.pageSize, jobs.length)} von ${jobs.length}`
+      : "0 Einträge";
+    $("#previousPageButton").disabled = state.page <= 1;
+    $("#nextPageButton").disabled = state.page >= pageCount;
+    pageJobs.forEach((job) => {
       const meters = metersOf(job),
-        card = document.createElement("article"),
+        row = document.createElement("tr"),
+        selectCell = document.createElement("td"),
+        checkbox = document.createElement("input"),
+        fileCell = document.createElement("td"),
+        fileWrap = document.createElement("div"),
         image = document.createElement("img"),
-        main = document.createElement("div"),
-        title = document.createElement("div"),
-        meta = document.createElement("div"),
-        value = document.createElement("div"),
-        badges = document.createElement("div"),
+        filename = document.createElement("span"),
+        meterCell = document.createElement("td"),
+        readingCell = document.createElement("td"),
+        timeCell = document.createElement("td"),
+        statusCell = document.createElement("td"),
+        actionCell = document.createElement("td"),
         action = document.createElement("button");
-      card.className = "job";
+      row.dataset.jobId = job.id;
+      checkbox.type = "checkbox";
+      checkbox.checked = state.selected.has(job.id);
+      checkbox.setAttribute("aria-label", `${job.filename || "Datensatz"} auswählen`);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked && state.selected.size >= 1000) {
+          checkbox.checked = false;
+          el.bulkMessages.replaceChildren();
+          message(el.bulkMessages, "Es können höchstens 1.000 Datensätze ausgewählt werden.");
+          return;
+        }
+        checkbox.checked ? state.selected.add(job.id) : state.selected.delete(job.id);
+        const filtered = filteredSortedJobs();
+        const offset = (state.page - 1) * state.pageSize;
+        updateSelectionControls(filtered, filtered.slice(offset, offset + state.pageSize));
+      });
+      selectCell.className = "select-column";
+      selectCell.append(checkbox);
       image.src = `/api/jobs/${encodeURIComponent(job.id)}/image`;
       image.alt = `Vorschau: ${job.filename || "Zählerfoto"}`;
       image.loading = "lazy";
@@ -160,32 +247,49 @@
         image.removeAttribute("src");
         image.alt = "Vorschau nicht verfügbar";
       };
-      main.className = "job-main";
-      title.className = "job-title";
-      title.textContent =
-        meters
-          .map((m) => m.meter_number)
-          .filter(Boolean)
-          .join(", ") || job.filename;
-      meta.className = "job-meta";
-      const types = [
-        ...new Set(meters.map((m) => meterType(m.meter_type))),
-      ].join(", ");
-      meta.textContent = `${types} · ${job.captured_at ? "Erfasst: " + formatDate(job.captured_at) : "Upload: " + formatDate(job.uploaded_at)}${job.captured_source ? " · Quelle: " + job.captured_source : ""}`;
-      value.className = "job-value";
-      value.textContent = job.error
-        ? "Fehler: " + job.error
-        : readingsText(meters);
-      badges.className = "job-badges";
-      badges.append(
-        badge(
-          docLabels[job.document_type] || docLabels.unknown,
-          "document-badge",
+      filename.className = "table-filename";
+      filename.textContent = job.filename || "Ohne Dateiname";
+      filename.title = job.filename || "";
+      fileWrap.className = "file-cell";
+      fileWrap.append(image, filename);
+      fileCell.append(fileWrap);
+      appendLines(
+        meterCell,
+        meters.map((meter) =>
+          `${meter.meter_number || "Nummer offen"} · ${meterType(meter.meter_type)}`,
         ),
-        badge(labels[job.status] || job.status, "status-" + job.status),
+        "Noch kein Zähler",
       );
-      main.append(title, meta, value);
-      if (job.warnings?.length) main.append(warningsNode(job.warnings));
+      meterCell.className = "line-cell";
+      appendLines(readingCell, readingsLines(meters), job.error ? `Fehler: ${job.error}` : "Noch keine Werte");
+      readingCell.className = "line-cell";
+      const primaryTime = job.captured_at || job.uploaded_at;
+      const timeLabel = document.createElement("span");
+      timeLabel.textContent = formatDate(primaryTime);
+      const timeKind = document.createElement("small");
+      timeKind.textContent = job.captured_at ? "Aufnahme" : "Upload";
+      timeCell.className = "time-cell";
+      timeCell.append(timeLabel, timeKind);
+      statusCell.className = "status-cell";
+      statusCell.append(
+        badge(labels[job.status] || job.status, "status-" + job.status),
+        badge(docLabels[job.document_type] || docLabels.unknown, "document-badge"),
+      );
+      const warnings = allWarnings(job);
+      if (warnings.length) {
+        const details = document.createElement("details"),
+          summary = document.createElement("summary"),
+          list = document.createElement("ul");
+        summary.textContent = `${warnings.length} Hinweis${warnings.length === 1 ? "" : "e"}`;
+        warnings.forEach((warning) => {
+          const item = document.createElement("li");
+          item.textContent = warning;
+          list.append(item);
+        });
+        details.className = "table-warnings";
+        details.append(summary, list);
+        statusCell.append(details);
+      }
       action.className = "button secondary";
       action.type = "button";
       action.textContent =
@@ -195,9 +299,12 @@
             ? "Prüfen"
             : "Details";
       action.addEventListener("click", () => openEdit(job));
-      card.append(image, main, badges, action);
-      el.list.append(card);
+      actionCell.className = "action-cell";
+      actionCell.append(action);
+      row.append(selectCell, fileCell, meterCell, readingCell, timeCell, statusCell, actionCell);
+      el.list.append(row);
     });
+    updateSelectionControls(jobs, pageJobs);
   }
   function setConnection(settings) {
     const node = $("#connectionState");
@@ -212,9 +319,21 @@
       const tasks = [request("/api/jobs"), request("/api/settings")];
       if (stats) tasks.push(request("/api/stats"));
       const [jobs, settings, counts] = await Promise.all(tasks);
-      state.jobs = Array.isArray(jobs) ? jobs : [];
+      const nextJobs = Array.isArray(jobs) ? jobs : [];
+      const availableIds = new Set(nextJobs.map((job) => job.id));
+      let selectionPruned = false;
+      for (const id of state.selected) {
+        if (!availableIds.has(id)) {
+          state.selected.delete(id);
+          selectionPruned = true;
+        }
+      }
+      const signature = JSON.stringify(nextJobs);
+      const jobsChanged = signature !== state.jobsSignature;
+      state.jobs = nextJobs;
+      state.jobsSignature = signature;
       state.settings = settings;
-      renderJobs();
+      if (jobsChanged || selectionPruned) renderJobs();
       setConnection(settings);
       if (counts) {
         $("#statQueued").textContent =
@@ -539,6 +658,122 @@
       output.textContent = `Test fehlgeschlagen: ${error.message}`;
     }
   }
+  function selectedIds() {
+    return Array.from(state.selected).slice(0, 1000);
+  }
+  function setBulkRunning(running) {
+    state.bulkRunning = running;
+    renderJobs();
+  }
+  function showBulkResult(action, result) {
+    el.bulkMessages.replaceChildren();
+    const processed = Array.isArray(result?.processed) ? result.processed : [];
+    const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+    const jobsById = new Map(state.jobs.map((job) => [job.id, job]));
+    const actionLabels = {
+      retry: "Erneut auslesen",
+      now: "Sofortverarbeitung",
+      night: "Nachtverarbeitung",
+      unconfirm: "Bestätigung aufheben",
+      delete: "Löschen",
+    };
+    message(
+      el.bulkMessages,
+      `${actionLabels[action]}: ${processed.length} verarbeitet, ${skipped.length} übersprungen.`,
+      processed.length > 0,
+    );
+    if (action === "retry" && processed.length)
+      message(
+        el.bulkMessages,
+        "Erneutes Auslesen behält die bisherige Planung (sofort oder nachts) bei.",
+        true,
+      );
+    if (action === "now" && processed.length && state.settings?.paused)
+      message(
+        el.bulkMessages,
+        "Die Aufträge sind auf sofort gesetzt, die Warteschlange ist aber global pausiert. Hebe die Pause in den Einstellungen auf.",
+      );
+    skipped.forEach((item) => {
+      const job = jobsById.get(item.id);
+      message(
+        el.bulkMessages,
+        `${job?.filename || item.id}: ${item.reason || "nicht verarbeitet"}`,
+      );
+    });
+  }
+  async function runBulk(action) {
+    const ids = selectedIds();
+    if (!ids.length || state.bulkRunning) return;
+    if (
+      action === "delete" &&
+      !confirm(`${ids.length} ausgewählte Datensätze wirklich löschen?`)
+    )
+      return;
+    setBulkRunning(true);
+    el.bulkMessages.replaceChildren();
+    try {
+      const result = await request("/api/jobs/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ids }),
+      });
+      if (action === "delete")
+        (result.processed || []).forEach((id) => state.selected.delete(id));
+      showBulkResult(action, result);
+      await refresh();
+    } catch (error) {
+      message(el.bulkMessages, `Sammelaktion fehlgeschlagen: ${error.message}`);
+    } finally {
+      setBulkRunning(false);
+    }
+  }
+  function downloadBlob(blob, filename) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  async function exportSelection() {
+    const ids = selectedIds();
+    if (!ids.length || state.bulkRunning) return;
+    const jobsById = new Map(state.jobs.map((job) => [job.id, job]));
+    const unconfirmed = ids.filter(
+      (id) => jobsById.get(id)?.status !== "confirmed",
+    ).length;
+    if (
+      unconfirmed &&
+      !confirm(
+        `${unconfirmed} von ${ids.length} ausgewählten Datensätzen sind nicht bestätigt. Trotzdem exportieren?`,
+      )
+    )
+      return;
+    setBulkRunning(true);
+    el.bulkMessages.replaceChildren();
+    try {
+      const response = await fetch("/api/export.csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, confirmed_only: false }),
+      });
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const payload = await response.json();
+          detail = payload.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      downloadBlob(await response.blob(), "zaehlerstaende-auswahl.csv");
+      message(el.bulkMessages, `${ids.length} ausgewählte Datensätze exportiert.`, true);
+    } catch (error) {
+      message(el.bulkMessages, `Export fehlgeschlagen: ${error.message}`);
+    } finally {
+      setBulkRunning(false);
+    }
+  }
   $("#fileInput").addEventListener("change", (event) => {
     uploadFiles(event.target.files);
     event.target.value = "";
@@ -562,6 +797,7 @@
     const button = event.target.closest("button[data-status]");
     if (!button) return;
     state.filter = button.dataset.status;
+    state.page = 1;
     $("#statusFilters")
       .querySelectorAll("button")
       .forEach((node) => node.classList.toggle("active", node === button));
@@ -569,8 +805,62 @@
   });
   $("#searchInput").addEventListener("input", (event) => {
     state.search = event.target.value;
+    state.page = 1;
     renderJobs();
   });
+  $("#sortSelect").addEventListener("change", (event) => {
+    state.sort = event.target.value;
+    state.page = 1;
+    renderJobs();
+  });
+  $("#pageSizeSelect").addEventListener("change", (event) => {
+    state.pageSize = Number(event.target.value);
+    state.page = 1;
+    renderJobs();
+  });
+  $("#previousPageButton").addEventListener("click", () => {
+    state.page = Math.max(1, state.page - 1);
+    renderJobs();
+  });
+  $("#nextPageButton").addEventListener("click", () => {
+    state.page += 1;
+    renderJobs();
+  });
+  $("#selectPageCheckbox").addEventListener("change", (event) => {
+    const filtered = filteredSortedJobs();
+    const offset = (state.page - 1) * state.pageSize;
+    const pageJobs = filtered.slice(offset, offset + state.pageSize);
+    if (event.target.checked) {
+      for (const job of pageJobs) {
+        if (state.selected.size >= 1000) break;
+        state.selected.add(job.id);
+      }
+    } else {
+      pageJobs.forEach((job) => state.selected.delete(job.id));
+    }
+    renderJobs();
+  });
+  $("#selectFilteredButton").addEventListener("click", () => {
+    const jobs = filteredSortedJobs();
+    const available = jobs.filter((job) => !state.selected.has(job.id));
+    const slots = Math.max(0, 1000 - state.selected.size);
+    available.slice(0, slots).forEach((job) => state.selected.add(job.id));
+    el.bulkMessages.replaceChildren();
+    if (available.length > slots)
+      message(
+        el.bulkMessages,
+        `Maximal 1.000 Datensätze können ausgewählt werden; ${available.length - slots} gefilterte Einträge blieben unausgewählt.`,
+      );
+    renderJobs();
+  });
+  $("#clearSelectionButton").addEventListener("click", () => {
+    state.selected.clear();
+    renderJobs();
+  });
+  document.querySelectorAll("[data-bulk-action]").forEach((button) =>
+    button.addEventListener("click", () => runBulk(button.dataset.bulkAction)),
+  );
+  $("#exportSelectionButton").addEventListener("click", exportSelection);
   $("#settingsButton").addEventListener("click", async () => {
     $("#testResult").textContent = "";
     await loadSettings();
@@ -625,9 +915,14 @@
       message(el.messages, `Warteschlange: ${error.message}`);
     }
   });
-  $("#exportAllButton").addEventListener("click", () =>
-    window.location.assign("/api/export.csv?confirmed_only=false"),
-  );
+  $("#exportAllButton").addEventListener("click", () => {
+    if (
+      confirm(
+        "Dieser globale Export enthält auch nicht bestätigte Datensätze. Trotzdem exportieren?",
+      )
+    )
+      window.location.assign("/api/export.csv?confirmed_only=false");
+  });
   refresh();
   const timer = window.setInterval(refresh, 10000);
   window.addEventListener("beforeunload", () => clearInterval(timer));

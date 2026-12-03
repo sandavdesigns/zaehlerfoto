@@ -71,6 +71,20 @@ Der CSV-Export ist semikolongetrennt, UTF-8 mit BOM, mit deutschem Dezimalformat
 
 Die App hat keine Authentifizierung und ist nur für ein vertrauenswürdiges LAN gedacht. Nicht direkt ins Internet exponieren; falls erforderlich, einen abgesicherten Reverse Proxy davor setzen. Die tatsächliche Zählergenauigkeit wurde nicht getestet: Vor produktiver Nutzung sind reale Testdaten und ein fachlicher Abgleich erforderlich.
 
+## Viele Fotos bearbeiten
+
+Die Übersicht zeigt Fotos als kompakte Tabelle mit Suche, Statusfilter, Sortierung und Seiten zu 25, 50 oder 100 Einträgen. Ein Foto mit mehreren Zählern bleibt eine Tabellenzeile; beim CSV-Export entsteht weiterhin eine Zeile pro Zähler und Register.
+
+Die Auswahl bleibt beim Seitenwechsel erhalten. „Diese Seite auswählen“ betrifft nur die sichtbare Seite; „Alle gefilterten auswählen“ bezieht auch weitere Seiten des aktuellen Filters ein. Vor Sammelaktionen die Anzahl der ausgewählten Fotos prüfen. Pro Aktion sind höchstens 1000 Fotos möglich.
+
+- **Erneut auslesen:** nur fehlgeschlagene oder noch zu prüfende Fotos; ihre vorhandene Zeitplanung bleibt erhalten.
+- **Jetzt / Nachts:** ändert nur die Zeitplanung wartender Fotos. Eine pausierte Warteschlange bleibt pausiert.
+- **Bestätigung zurücknehmen:** bestätigte Fotos werden wieder zur Prüfung gestellt.
+- **Löschen:** entfernt die ausgewählten Fotos samt Originalen und Ergebnissen nach Bestätigung im Browser. Laufende Fotos bleiben erhalten.
+- **Auswahl exportieren:** enthält ausschließlich ausgewählte Fotos, einschließlich unbestätigter Ergebnisse nach Rückfrage. Die bestehenden Exporte für alle bestätigten Fotos bzw. den gesamten Bestand bleiben separat verfügbar.
+
+Nicht passende oder inzwischen gelöschte Fotos werden bei Sammelaktionen einzeln als übersprungen gemeldet. Eine Sammelbestätigung ist nicht vorgesehen; Werte werden weiterhin am einzelnen Foto geprüft. Suche und Seitenaufteilung erfolgen derzeit im Browser; die API lädt noch den gesamten Bestand. Das ist für die geplanten Stapel um 100 Fotos gedacht, nicht als unbegrenzt skalierendes Archiv.
+
 ## Zählerfotos und handschriftliche Belege
 
 - **Mehrere Zähler:** Das Modell unterscheidet Zählerfoto, Ableseformular und sonstiges Dokument. Jeder Zähler erhält eigene Nummer, Art, Ablesewerte und Hinweise. Im Prüfdialog lassen sich Zähler und Werte hinzufügen oder entfernen.

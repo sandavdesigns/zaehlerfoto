@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#123326" />
     <title>Zählerfoto</title>
-    <link rel="stylesheet" href="/static/style.css" />
+    <link rel="stylesheet" href="/static/style.css?v=batch-2" />
   </head>
   <body>
     <a class="skip-link" href="#jobs">Zum Inhalt springen</a>
@@ -119,9 +119,9 @@
             ><a
               class="button secondary"
               href="/api/export.csv?confirmed_only=true"
-              >Bestätigte exportieren</a
+              >Alle bestätigten exportieren</a
             ><button id="exportAllButton" class="button ghost" type="button">
-              Alles exportieren
+              Alle Datensätze exportieren
             </button>
           </div>
         </div>
@@ -146,7 +146,46 @@
               placeholder="Zählernummer oder Datei suchen"
           /></label>
         </div>
-        <div id="jobList" class="job-list" aria-live="polite"></div>
+        <div class="list-tools" aria-label="Sortierung und Seitengröße">
+          <label>Sortierung<select id="sortSelect">
+            <option value="newest">Upload: neueste zuerst</option>
+            <option value="oldest">Upload: älteste zuerst</option>
+            <option value="name">Dateiname: A–Z</option>
+          </select></label>
+          <label>Pro Seite<select id="pageSizeSelect">
+            <option value="25">25</option><option value="50">50</option><option value="100">100</option>
+          </select></label>
+        </div>
+        <div id="selectionBar" class="selection-bar">
+          <strong id="selectionCount">0 ausgewählt</strong>
+          <button id="selectFilteredButton" class="text-button" type="button">Alle gefilterten auswählen</button>
+          <button id="clearSelectionButton" class="text-button" type="button">Auswahl aufheben</button>
+          <div class="bulk-actions" aria-label="Aktionen für die Auswahl">
+            <button class="button secondary" data-bulk-action="retry" type="button">Erneut auslesen</button>
+            <button class="button secondary" data-bulk-action="now" type="button">Jetzt verarbeiten</button>
+            <button class="button secondary" data-bulk-action="night" type="button">Nachts verarbeiten</button>
+            <button class="button secondary" data-bulk-action="unconfirm" type="button">Bestätigung aufheben</button>
+            <button id="exportSelectionButton" class="button secondary" type="button">Auswahl exportieren</button>
+            <button class="button danger" data-bulk-action="delete" type="button">Auswahl löschen</button>
+          </div>
+        </div>
+        <div id="bulkMessages" class="messages" aria-live="polite"></div>
+        <div id="jobList" class="job-table-scroll" aria-live="polite">
+          <table class="job-table">
+            <thead><tr>
+              <th class="select-column"><input id="selectPageCheckbox" type="checkbox" aria-label="Diese Seite auswählen" /></th>
+              <th scope="col">Foto / Datei</th><th scope="col">Zähler</th><th scope="col">Ablesewerte</th>
+              <th scope="col">Zeitpunkt</th><th scope="col">Status / Hinweise</th>
+              <th scope="col"><span class="visually-hidden">Aktion</span></th>
+            </tr></thead>
+            <tbody id="jobTableBody"></tbody>
+          </table>
+        </div>
+        <nav id="pagination" class="pagination" aria-label="Seitennavigation">
+          <button id="previousPageButton" class="button secondary" type="button">Zurück</button>
+          <span id="pageInfo"></span>
+          <button id="nextPageButton" class="button secondary" type="button">Weiter</button>
+        </nav>
         <div id="emptyState" class="empty-state" hidden>
           <span aria-hidden="true">▧</span>
           <h3>Noch keine passenden Fotos</h3>
@@ -397,6 +436,6 @@
         </button>
       </div></template
     >
-    <script src="/static/app.js" defer></script>
+    <script src="/static/app.js?v=batch-2" defer></script>
   </body>
 </html>
