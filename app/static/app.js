@@ -315,6 +315,7 @@
       : job.filename;
     $("#originalDownload").href =
       `/api/jobs/${encodeURIComponent(job.id)}/original`;
+    $("#modelResponseDownload").href = `/api/jobs/${encodeURIComponent(job.id)}/model-response`;
     form.elements.document_type.value = job.document_type || "unknown";
     form.elements.captured_at.value = job.captured_at || "";
     form.elements.notes.value = job.notes || "";
@@ -325,6 +326,7 @@
     showWarnings(job);
     setEditDisabled(busy);
     $("#editError").replaceChildren();
+    if (job.error) message($("#editError"), job.error);
     if (busy)
       message(
         $("#editError"),

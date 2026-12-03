@@ -87,24 +87,70 @@ def _input_bytes(source):
     return content
 
 
+class ModelResponseError(ValueError):
+    def __init__(self, message, raw):
+        super().__init__(message)
+        self.raw = raw
+
+
+def extraction_schema():
+    schema = DocumentExtraction.model_json_schema()
+    def require_fields(node):
+        if isinstance(node, dict):
+            if node.get('type') == 'object':
+                node['required'] = list(node.get('properties', {}))
+            node.pop('default', None)
+            for value in node.values():
+                require_fields(value)
+        elif isinstance(node, list):
+            for value in node:
+                require_fields(value)
+    require_fields(schema)
+    return schema
+
+
 def infer(path, settings):
     encoded = base64.b64encode(_input_bytes(path)).decode('ascii')
+    schema = extraction_schema()
+    prompt = PROMPT + '\nAlle Schemafelder ausgeben, auch bei unbekannten Angaben (null). ' \
+        'Sichtbare Zähler mit unleserlicher Nummer trotzdem in meters aufnehmen. ' \
+        'Falls kein Zähler erkennbar ist, in notes konkret beschreiben, was auf dem Bild zu sehen ist.\nJSON-Schema:\n' + json.dumps(schema, ensure_ascii=False)
     with httpx.Client(timeout=httpx.Timeout(settings.timeout_seconds, connect=10), trust_env=False) as client:
-        response = client.post(settings.ollama_url + '/api/chat', json={
-            'model': settings.model, 'stream': False,
-            'messages': [{'role': 'user', 'content': PROMPT, 'images': [encoded]}],
-            'format': DocumentExtraction.model_json_schema(),
-            'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 4096},
-            'keep_alive': '0s',
-        })
-        response.raise_for_status()
-        raw = response.json()['message']['content']
-        payload = json.loads(raw)
-        if 'meters' not in payload and any(key in payload for key in ('meter_type', 'meter_number', 'readings')):
-            result = Extraction.model_validate(payload)
-        else:
-            result = DocumentExtraction.model_validate(payload)
-        return result, raw
+        # One compatibility retry without grammar constraints for models that emit empty objects.
+        for attempt in range(2):
+            response = client.post(settings.ollama_url + '/api/chat', json={
+                'model': settings.model, 'stream': False,
+                'messages': [{'role': 'user', 'content': prompt, 'images': [encoded]}],
+                'format': schema if attempt == 0 else 'json',
+                'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 4096},
+                'keep_alive': '0s',
+            })
+            response.raise_for_status()
+            body = response.json()
+            raw = body.get('message', {}).get('content', '')
+            try:
+                if body.get('done_reason') == 'length':
+                    raise ValueError('Modellantwort wurde wegen des Ausgabelimits abgeschnitten')
+                payload = json.loads(raw)
+                if not isinstance(payload, dict) or not payload:
+                    raise ValueError('Modell hat ein leeres oder ungültiges Ergebnis geliefert')
+                if 'meters' not in payload and any(key in payload for key in ('meter_type', 'meter_number', 'readings')):
+                    result = Extraction.model_validate(payload)
+                    meters = [result]
+                else:
+                    if not {'document_type', 'meters'} <= payload.keys():
+                        raise ValueError('Dokumenttyp oder Zählerliste fehlt in der Modellantwort')
+                    result = DocumentExtraction.model_validate(payload)
+                    meters = result.meters
+                if not meters or not any(m.meter_number or m.readings for m in meters):
+                    raise ValueError('Modell hat keine Zählernummer und keinen Zählerstand erkannt')
+                return result, raw
+            except (ValueError, TypeError) as exc:
+                if attempt:
+                    raise ModelResponseError(
+                        'Keine verwertbare Erkennung nach zwei Versuchen. ' + str(exc).split('\n')[0] +
+                        '. Bildfähiges Modell und Bildausrichtung prüfen; Modellantwort unter Details herunterladen.', raw) from exc
+    raise AssertionError('unreachable')
 
 
 def _as_document(result):
@@ -154,7 +200,7 @@ class Worker:
                                      (night_allowed(settings),)).fetchone()
             if not row:
                 return False
-            connection.execute("UPDATE jobs SET status='processing',started_at=?,error=NULL,model=? WHERE id=?",
+            connection.execute("UPDATE jobs SET status='processing',started_at=?,error=NULL,raw_response=NULL,model=? WHERE id=?",
                                (utc_now(), settings.model, row['id']))
         try:
             preview_path = db.data_dir() / 'photos' / (row['id'] + '.jpg')
@@ -188,7 +234,9 @@ class Worker:
         except Exception as exc:
             # Never log images, full model responses or credentials.
             logger.warning('Job %s failed: %s', row['id'], type(exc).__name__)
-            if isinstance(exc, httpx.HTTPStatusError):
+            if isinstance(exc, ModelResponseError):
+                message = str(exc)
+            elif isinstance(exc, httpx.HTTPStatusError):
                 message = f'Ollama HTTP {exc.response.status_code}. Modellname und Server prüfen.'
             elif isinstance(exc, httpx.TimeoutException):
                 message = 'Ollama-Zeitlimit überschritten. Zeitlimit erhöhen und erneut versuchen.'
@@ -197,7 +245,7 @@ class Worker:
             else:
                 message = 'Antwort nicht lesbar oder nicht im erwarteten Format. Bildmodell prüfen und erneut versuchen.'
             with db.connect() as connection:
-                connection.execute("UPDATE jobs SET status='failed',error=?,finished_at=? WHERE id=?", (message, utc_now(), row['id']))
+                connection.execute("UPDATE jobs SET status='failed',error=?,raw_response=?,finished_at=? WHERE id=?", (message, getattr(exc, 'raw', None), utc_now(), row['id']))
         return True
 
     def run(self):

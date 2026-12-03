@@ -518,6 +518,8 @@ a:focus-visible {
 .modal {
   width: min(720px, calc(100% - 2rem));
   max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 0;
@@ -530,8 +532,10 @@ a:focus-visible {
 }
 .modal form {
   padding: 1.5rem;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
 }
 .modal-head {
   justify-content: space-between;
@@ -806,3 +810,6 @@ legend {
     display: none;
   }
 }
+
+/* Keep the page behind an open dialog from creating a second scroll area. */
+html:has(dialog[open]) { overflow: hidden; }

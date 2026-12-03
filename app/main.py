@@ -213,6 +213,15 @@ def job_original(job_id: str):
     return FileResponse(db.data_dir() / 'photos' / (job_id + '.original'), filename=row['filename'], media_type='application/octet-stream')
 
 
+@app.get('/api/jobs/{job_id}/model-response')
+def model_response(job_id: str):
+    with db.connect() as connection:
+        row = require_job(connection, job_id)
+    return Response(row['raw_response'] or 'Noch keine Modellantwort vorhanden.',
+                    media_type='text/plain; charset=utf-8',
+                    headers={'Content-Disposition': 'attachment; filename="modellantwort.txt"'})
+
+
 @app.put('/api/jobs/{job_id}')
 def correct(job_id: str, correction: Correction):
     with db.connect() as connection:
