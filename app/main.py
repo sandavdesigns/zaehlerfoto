@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sqlite3
 import uuid
 import warnings
@@ -92,8 +93,34 @@ def test_ollama(settings: Settings):
             return {'ok': True, 'models': names, 'vision': vision}
     except HTTPException:
         raise
-    except (httpx.HTTPError, ValueError, KeyError):
-        raise HTTPException(502, 'Ollama-Verbindung fehlgeschlagen. Basisadresse, Port und Erreichbarkeit aus dem Container prüfen.')
+    except httpx.TimeoutException:
+        raise HTTPException(504, 'Ollama antwortet nicht innerhalb von 10 Sekunden. Erreichbarkeit vom Docker-Server, Firewall und Port prüfen (Standard: 11434).')
+    except httpx.ConnectError as exc:
+        causes = []
+        cause = exc
+        while cause is not None and len(causes) < 10:
+            causes.append(cause)
+            cause = cause.__cause__ or cause.__context__
+        if any(isinstance(c, socket.gaierror) for c in causes):
+            detail = 'Der Ollama-Hostname kann im Container nicht aufgelöst werden. IP-Adresse oder DNS-Konfiguration prüfen.'
+        elif any(isinstance(c, ConnectionRefusedError) for c in causes):
+            detail = 'Verbindung zum Ollama-Port abgelehnt. Läuft Ollama auf diesem Port und lauscht es auf der Netzwerkadresse statt nur auf 127.0.0.1? Standardport: 11434.'
+        else:
+            detail = 'Keine Verbindung zu Ollama möglich. Vollständige Adresse mit http:// und Port eintragen (Standard: 11434); Netzwerkfreigabe, Firewall und bei HTTPS das Zertifikat prüfen.'
+        raise HTTPException(502, detail)
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in (401, 403):
+            detail = f'Server erreichbar, aber Zugriff verweigert (HTTP {code}). Ein vorgeschalteter Proxy verlangt möglicherweise eine Anmeldung.'
+        elif code == 404:
+            detail = 'Server erreichbar, aber /api/tags wurde nicht gefunden (HTTP 404). Die Adresse muss auf die Ollama-API zeigen, nicht auf Hermes oder eine Weboberfläche.'
+        else:
+            detail = f'Ollama oder der vorgeschaltete Proxy meldet HTTP {code}. Serverprotokoll prüfen.'
+        raise HTTPException(502, detail)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(502, 'Server erreichbar, aber die Antwort ist keine gültige Ollama-Modellliste. Basisadresse und Port prüfen; keine Weboberfläche als Ziel verwenden.')
+    except httpx.HTTPError:
+        raise HTTPException(502, 'Verbindung beim Austausch mit Ollama abgebrochen. Netzwerk und Proxy prüfen.')
 
 
 def require_job(connection, job_id):

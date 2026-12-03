@@ -249,3 +249,32 @@ def test_invalid_model_output_becomes_failed(client, monkeypatch):
     job = client.get('/api/jobs').json()[0]
     assert job['status'] == 'failed'
     assert job['readings'] == []
+
+
+@pytest.mark.parametrize('kind,expected_status,expected_text', [
+    ('timeout', 504, '10 Sekunden'),
+    ('refused', 502, 'abgelehnt'),
+    ('dns', 502, 'aufgelöst'),
+    ('not_found', 502, '/api/tags'),
+    ('forbidden', 502, 'HTTP 403'),
+    ('html', 502, 'keine gültige'),
+])
+def test_ollama_diagnostics(client, monkeypatch, kind, expected_status, expected_text):
+    import socket
+    import app.main as main
+    real_client = httpx.Client
+    def respond(request):
+        if kind == 'timeout':
+            raise httpx.ReadTimeout('test')
+        if kind in ('refused', 'dns'):
+            cause = ConnectionRefusedError() if kind == 'refused' else socket.gaierror()
+            raise httpx.ConnectError('test') from cause
+        if kind == 'not_found':
+            return httpx.Response(404)
+        if kind == 'forbidden':
+            return httpx.Response(403)
+        return httpx.Response(200, text='<html>Not Ollama</html>')
+    monkeypatch.setattr(main.httpx, 'Client', lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
+    response = client.post('/api/ollama/test', json={})
+    assert response.status_code == expected_status
+    assert expected_text in response.json()['detail']
