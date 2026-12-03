@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 class Settings(BaseModel):
     ollama_url: str = 'http://host.docker.internal:11434'
-    model: str = 'qwen3-vl:8b'
+    model: str = 'qwen3-vl:8b-instruct'
     timeout_seconds: int = Field(default=180, ge=10, le=1800)
     night_start: str = '22:00'
     night_end: str = '06:00'

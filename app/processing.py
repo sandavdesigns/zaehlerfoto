@@ -130,7 +130,10 @@ def infer(path, settings):
             raw = body.get('message', {}).get('content', '')
             try:
                 if body.get('done_reason') == 'length':
-                    raise ValueError('Modellantwort wurde wegen des Ausgabelimits abgeschnitten')
+                    raise ModelResponseError(
+                        'Modellantwort wurde wegen des Ausgabelimits abgeschnitten. Bei Qwen3-VL bitte die Instruct-Variante laden und in den Einstellungen wählen: qwen3-vl:8b-instruct.',
+                        raw or json.dumps({'done_reason': body.get('done_reason'), 'eval_count': body.get('eval_count'),
+                                           'content_empty': True, 'thinking_characters': len(body.get('message', {}).get('thinking') or '')}, ensure_ascii=False))
                 payload = json.loads(raw)
                 if not isinstance(payload, dict) or not payload:
                     raise ValueError('Modell hat ein leeres oder ungültiges Ergebnis geliefert')
@@ -145,6 +148,8 @@ def infer(path, settings):
                 if not meters or not any(m.meter_number or m.readings for m in meters):
                     raise ValueError('Modell hat keine Zählernummer und keinen Zählerstand erkannt')
                 return result, raw
+            except ModelResponseError:
+                raise
             except (ValueError, TypeError) as exc:
                 if attempt:
                     raise ModelResponseError(

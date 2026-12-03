@@ -57,3 +57,23 @@ def test_diagnostic_distinguishes_empty_response_from_missing(client):
     text = client.get(url).text
     assert 'Keine Modellantwort gespeichert' in text
     assert 'Zeitlimit überschritten' in text
+
+
+def test_truncated_thinking_has_diagnostic_and_does_not_repeat(monkeypatch, tmp_path):
+    path = tmp_path / 'photo.jpg'
+    path.write_bytes(photo())
+    calls = []
+    real_client = httpx.Client
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200, json={'done_reason': 'length', 'eval_count': 4096,
+            'message': {'content': '', 'thinking': 'private analysis'}})
+    monkeypatch.setattr(processing.httpx, 'Client', lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs))
+    with pytest.raises(processing.ModelResponseError) as error:
+        processing.infer(path, Settings())
+    assert '8b-instruct' in str(error.value)
+    assert len(calls) == 1
+    diagnostic = json.loads(error.value.raw)
+    assert diagnostic['eval_count'] == 4096
+    assert diagnostic['thinking_characters'] == len('private analysis')
+    assert 'private analysis' not in error.value.raw

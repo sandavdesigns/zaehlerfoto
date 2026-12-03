@@ -51,11 +51,13 @@ Bei einem Push auf `main` baut und testet CI die Anwendung und veröffentlicht a
 
 ## Ollama
 
-Standardwerte sind `OLLAMA_URL=http://host.docker.internal:11434` und `OLLAMA_MODEL=qwen3-vl:8b`. Ollama muss auf einer vom Container erreichbaren Schnittstelle lauschen; `localhost` im Container ist nicht der Host. Das Vision-Modell auf dem Ollama-Server laden:
+Standardwerte sind `OLLAMA_URL=http://host.docker.internal:11434` und `OLLAMA_MODEL=qwen3-vl:8b-instruct`. Ollama muss auf einer vom Container erreichbaren Schnittstelle lauschen; `localhost` im Container ist nicht der Host. Das Vision-Modell auf dem Ollama-Server laden:
 
 ```bash
-ollama pull qwen3-vl:8b
+ollama pull qwen3-vl:8b-instruct
 ```
+
+Für diese Extraktion die **Instruct-Variante** verwenden. Der kurze Tag `qwen3-vl:8b` kann auf die Thinking-Variante zeigen, die das Ausgabelimit schon vor dem fertigen JSON erreicht. Bestehende Installationen behalten ihr gespeichertes Modell: nach dem Pull in den App-Einstellungen ausdrücklich `qwen3-vl:8b-instruct` auswählen und speichern.
 
 Der Web-Container benötigt keine GPU; die Bilderkennung läuft auf eurem vorhandenen Ollama-Server und dessen GPU. Das Modell und die Ollama-Basisadresse können in den Einstellungen getestet werden. Einstellungen werden in SQLite gespeichert; Umgebungsvariablen greifen nur bei der ersten Initialisierung.
 

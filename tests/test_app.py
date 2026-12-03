@@ -232,7 +232,7 @@ def test_ollama_connection_and_vision_check(client, monkeypatch):
     capabilities = ['completion', 'vision']
     def respond(request):
         if request.url.path == '/api/tags':
-            return httpx.Response(200, json={'models': [{'name': 'qwen3-vl:8b'}]})
+            return httpx.Response(200, json={'models': [{'name': 'qwen3-vl:8b-instruct'}]})
         return httpx.Response(200, json={'capabilities': capabilities})
     monkeypatch.setattr(main.httpx, 'Client', lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
     assert client.post('/api/ollama/test', json={}).json()['vision'] is True

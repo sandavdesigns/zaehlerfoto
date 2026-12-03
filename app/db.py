@@ -88,7 +88,7 @@ def initialize():
                            (metadata['meter_hint'], metadata['captured_at'], captured_at, captured_source, row['id']))
             db.execute("INSERT INTO schema_migrations(name) VALUES ('filename_metadata_v1')")
         defaults = Settings(ollama_url=os.environ.get('OLLAMA_URL', 'http://host.docker.internal:11434'),
-                            model=os.environ.get('OLLAMA_MODEL', 'qwen3-vl:8b'))
+                            model=os.environ.get('OLLAMA_MODEL', 'qwen3-vl:8b-instruct'))
         db.execute('INSERT OR IGNORE INTO settings VALUES (1, ?)', (defaults.model_dump_json(),))
         db.execute("UPDATE jobs SET status='queued', started_at=NULL WHERE status='processing'")
 

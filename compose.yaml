@@ -10,7 +10,7 @@ services:
     environment:
       DATA_DIR: /data
       OLLAMA_URL: "${OLLAMA_URL:-http://host.docker.internal:11434}"
-      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen3-vl:8b}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen3-vl:8b-instruct}"
       TZ: Europe/Berlin
     restart: unless-stopped
     stop_grace_period: 30s
