@@ -1,4 +1,7 @@
 FROM python:3.12-slim
+LABEL org.opencontainers.image.source="https://github.com/sandavdesigns/zaehlerfoto"
+LABEL org.opencontainers.image.description="Local electricity and gas meter photo extraction with Ollama"
+LABEL org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

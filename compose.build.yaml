@@ -1,0 +1,6 @@
+# Optional: local development only. Do not select this file in Portainer.
+services:
+  zaehlerfoto:
+    build:
+      context: .
+      dockerfile: Dockerfile
