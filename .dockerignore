@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+.dockerignore
+README.md
+tests
+work
+__pycache__
+*.pyc
+graphify-out
+.venv
+.pytest_cache
+.env
+.env.*
+data
+*.sqlite3*

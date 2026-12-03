@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#123326" />
+    <title>Zählerfoto</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#jobs">Zum Inhalt springen</a>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">⌁</span>
+        <div>
+          <strong>Zählerfoto</strong><small>Lokale Zählererfassung</small>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="connectionState" class="connection" aria-live="polite"
+          >Wird verbunden…</span
+        ><button
+          class="icon-button"
+          id="settingsButton"
+          type="button"
+          aria-label="Einstellungen öffnen"
+        >
+          ⚙
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Foto rein. Werte prüfen. Fertig.</p>
+          <h1>Deine Zählerstände,<br /><em>klar erfasst.</em></h1>
+          <p class="intro">
+            Fotos werden lokal mit deinem eigenen Ollama-Modell ausgelesen.
+            Prüfe jeden Wert, bevor er exportiert wird.
+          </p>
+        </div>
+        <aside class="notice">
+          <span aria-hidden="true">⌂</span>
+          <div>
+            <strong>Nur in deinem Netzwerk</strong>
+            <p>
+              Kein Login, keine Cloud-Übertragung. Bitte nutze die App nur in
+              einem vertrauenswürdigen lokalen Netzwerk.
+            </p>
+          </div>
+        </aside>
+      </section>
+      <section class="dashboard" aria-label="Übersicht">
+        <article>
+          <span>Ausstehend</span><strong id="statQueued">–</strong
+          ><small>in der Warteschlange</small>
+        </article>
+        <article>
+          <span>Zur Prüfung</span><strong id="statReview">–</strong
+          ><small>Werte bestätigen</small>
+        </article>
+        <article>
+          <span>Bestätigt</span><strong id="statConfirmed">–</strong
+          ><small>bereit für Export</small>
+        </article>
+        <article>
+          <span>Fehlgeschlagen</span><strong id="statFailed">–</strong
+          ><small>erneut versuchen</small>
+        </article>
+      </section>
+      <section class="upload-panel" aria-labelledby="uploadTitle">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Neue Erfassung</p>
+            <h2 id="uploadTitle">Zählerfotos hinzufügen</h2>
+          </div>
+          <label class="mode-toggle"
+            >Verarbeitung
+            <select id="uploadMode" aria-label="Verarbeitungszeit">
+              <option value="now">Jetzt</option>
+              <option value="night">Nachts</option>
+            </select></label
+          >
+        </div>
+        <label class="dropzone" id="dropzone" for="fileInput"
+          ><input id="fileInput" type="file" accept="image/*" multiple /><span
+            class="upload-icon"
+            aria-hidden="true"
+            >↑</span
+          ><strong>Fotos hier ablegen</strong
+          ><span
+            >oder Dateien auswählen · JPG, PNG, HEIC · bis zu 100 Fotos</span
+          ></label
+        >
+        <div
+          id="uploadProgress"
+          class="upload-progress"
+          hidden
+          aria-live="polite"
+        >
+          <div class="progress-track"><i id="progressBar"></i></div>
+          <span id="progressText"></span>
+        </div>
+        <div id="uploadMessages" class="messages" aria-live="polite"></div>
+      </section>
+      <section class="jobs-section" id="jobs" aria-labelledby="jobsTitle">
+        <div class="section-heading jobs-heading">
+          <div>
+            <p class="eyebrow">Verarbeitung</p>
+            <h2 id="jobsTitle">Erfasste Zähler</h2>
+          </div>
+          <div class="job-actions">
+            <button
+              id="startQueueButton"
+              class="button secondary"
+              type="button"
+            >
+              Warteschlange starten</button
+            ><a
+              class="button secondary"
+              href="/api/export.csv?confirmed_only=true"
+              >Bestätigte exportieren</a
+            ><button id="exportAllButton" class="button ghost" type="button">
+              Alles exportieren
+            </button>
+          </div>
+        </div>
+        <div class="filters">
+          <div
+            id="statusFilters"
+            class="filter-pills"
+            aria-label="Status filtern"
+          >
+            <button class="active" data-status="all" type="button">Alle</button
+            ><button data-status="queued" type="button">Ausstehend</button
+            ><button data-status="processing" type="button">Läuft</button
+            ><button data-status="review" type="button">Prüfen</button
+            ><button data-status="confirmed" type="button">Bestätigt</button
+            ><button data-status="failed" type="button">Fehler</button>
+          </div>
+          <label class="search"
+            ><span aria-hidden="true">⌕</span
+            ><input
+              id="searchInput"
+              type="search"
+              placeholder="Zählernummer oder Datei suchen"
+          /></label>
+        </div>
+        <div id="jobList" class="job-list" aria-live="polite"></div>
+        <div id="emptyState" class="empty-state" hidden>
+          <span aria-hidden="true">▧</span>
+          <h3>Noch keine passenden Fotos</h3>
+          <p>Füge ein Zählerfoto hinzu oder ändere deinen Filter.</p>
+        </div>
+      </section>
+    </main>
+    <dialog id="settingsDialog" class="modal">
+      <form id="settingsForm" method="dialog">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">Verbindung & Planung</p>
+            <h2>Einstellungen</h2>
+          </div>
+          <button
+            class="icon-button"
+            type="button"
+            data-close="settingsDialog"
+            aria-label="Dialog schließen"
+          >
+            ×
+          </button>
+        </div>
+        <p class="modal-intro">
+          Das Modell läuft auf deinem lokalen Ollama-Server.
+        </p>
+        <label
+          >Ollama-Adresse<input
+            required
+            name="ollama_url"
+            placeholder="http://host.docker.internal:11434" /></label
+        ><label
+          >Vision-Modell<input
+            required
+            name="model"
+            placeholder="z. B. qwen3-vl:8b"
+        /></label>
+        <div class="field-row">
+          <label
+            >Timeout (Sekunden)<input
+              required
+              name="timeout_seconds"
+              type="number"
+              min="10"
+              max="1800" /></label
+          ><label class="switch-row"
+            >Warteschlange pausieren<input name="paused" type="checkbox" /><span
+              class="switch"
+              aria-hidden="true"
+            ></span
+          ></label>
+        </div>
+        <fieldset>
+          <legend>Nachtfenster</legend>
+          <div class="field-row">
+            <label
+              >Beginn<input required name="night_start" type="time" /></label
+            ><label>Ende<input required name="night_end" type="time" /></label>
+          </div>
+          <label
+            >Zeitzone<input
+              required
+              name="timezone"
+              list="timezoneList" /></label
+          ><datalist id="timezoneList">
+            <option value="Europe/Berlin"></option>
+            <option value="Europe/Vienna"></option>
+            <option value="Europe/Zurich"></option>
+          </datalist>
+        </fieldset>
+        <div id="testResult" class="test-result" aria-live="polite"></div>
+        <div class="modal-actions">
+          <button
+            id="testConnectionButton"
+            class="button secondary"
+            type="button"
+          >
+            Verbindung testen</button
+          ><button class="button primary" value="default">Speichern</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="editDialog" class="modal edit-modal">
+      <form id="editForm" method="dialog">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">Manuelle Prüfung</p>
+            <h2 id="editTitle">Zähler bearbeiten</h2>
+          </div>
+          <button
+            class="icon-button"
+            type="button"
+            data-close="editDialog"
+            aria-label="Dialog schließen"
+          >
+            ×
+          </button>
+        </div>
+        <div class="edit-grid">
+          <figure>
+            <img id="editImage" alt="Zählerfoto zur Prüfung" />
+            <figcaption id="editFilename"></figcaption>
+            <a id="originalDownload" class="text-button original-link" download
+              >Original herunterladen</a
+            >
+          </figure>
+          <div class="edit-fields">
+            <label
+              >Zählertyp<select name="meter_type">
+                <option value="">Unbekannt</option>
+                <option value="electricity">Strom</option>
+                <option value="gas">Gas</option>
+              </select></label
+            ><label
+              >Zählernummer<input
+                name="meter_number"
+                autocomplete="off" /></label
+            ><label
+              >Ablesezeitpunkt (ISO 8601)<input
+                name="captured_at"
+                type="text"
+                placeholder="2026-12-03T08:15:30+01:00"
+                aria-describedby="timestampHelp"
+              /><small id="timestampHelp"
+                >Mit Zeitzone eingeben, z. B. +01:00. Ein unveränderter
+                EXIF-Wert wird exakt beibehalten.</small
+              ></label
+            >
+            <div>
+              <div class="reading-label">
+                <span>Ablesewerte</span
+                ><button
+                  id="addReadingButton"
+                  type="button"
+                  class="text-button"
+                >
+                  + Wert hinzufügen
+                </button>
+              </div>
+              <div id="readings" class="readings"></div>
+            </div>
+            <label
+              >Notiz<textarea
+                name="notes"
+                rows="3"
+                placeholder="Optionale Anmerkung"
+              ></textarea>
+            </label>
+          </div>
+        </div>
+        <div id="editError" class="messages" aria-live="polite"></div>
+        <div class="modal-actions">
+          <button id="deleteJobButton" class="button danger" type="button">
+            Löschen</button
+          ><button id="retryJobButton" class="button secondary" type="button">
+            Erneut auslesen</button
+          ><button
+            id="saveDraftButton"
+            class="button secondary"
+            type="submit"
+            data-confirmed="false"
+          >
+            Entwurf speichern</button
+          ><button
+            id="saveJobButton"
+            class="button primary"
+            type="submit"
+            data-confirmed="true"
+          >
+            Bestätigen
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <template id="readingTemplate"
+      ><div class="reading-row">
+        <input data-key="register" placeholder="Register (z. B. 1.8.0)" /><input
+          data-key="value"
+          placeholder="Wert"
+          inputmode="decimal"
+        /><select data-key="unit">
+          <option value="kWh">kWh</option>
+          <option value="m³">m³</option></select
+        ><button
+          class="remove-reading"
+          type="button"
+          aria-label="Ablesewert entfernen"
+        >
+          ×
+        </button>
+      </div></template
+    >
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>

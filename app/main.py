@@ -1,0 +1,251 @@
+import csv
+import hashlib
+import io
+import json
+import os
+import sqlite3
+import uuid
+import warnings
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
+
+from . import db
+from .models import Correction, Settings
+from .processing import Worker, prepare_image, utc_now
+
+MAX_BYTES = 25 * 1024 * 1024
+STATIC = Path(__file__).parent / 'static'
+
+
+@asynccontextmanager
+async def lifespan(app):
+    db.initialize()
+    worker = Worker()
+    if os.environ.get('DISABLE_WORKER') != '1':
+        worker.start()
+    yield
+    if worker.thread.is_alive():
+        worker.stop()
+
+
+app = FastAPI(title='Zählerfoto', lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.middleware('http')
+async def local_origin_guard(request: Request, call_next):
+    if request.method in ('POST', 'PUT', 'DELETE', 'PATCH'):
+        origin = request.headers.get('origin')
+        if origin and urlsplit(origin).netloc != request.headers.get('host'):
+            return Response('Fremder Ursprung nicht erlaubt', status_code=403)
+        length = request.headers.get('content-length')
+        if length and int(length) > 30 * 1024 * 1024:
+            return Response('Maximal 30 MB pro Anfrage; Fotos einzeln hochladen', status_code=413)
+    response = await call_next(request)
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'same-origin'
+    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    return response
+
+
+@app.get('/healthz')
+def health():
+    with db.connect() as connection:
+        connection.execute('SELECT 1').fetchone()
+    return {'status': 'ok'}
+
+
+@app.get('/api/settings')
+def get_settings():
+    return db.settings()
+
+
+@app.put('/api/settings')
+def save_settings(settings: Settings):
+    with db.connect() as connection:
+        connection.execute('UPDATE settings SET body=? WHERE id=1', (settings.model_dump_json(),))
+    return settings
+
+
+@app.post('/api/ollama/test')
+def test_ollama(settings: Settings):
+    try:
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            response = client.get(settings.ollama_url + '/api/tags')
+            response.raise_for_status()
+            names = [entry['name'] for entry in response.json().get('models', [])]
+            show = client.post(settings.ollama_url + '/api/show', json={'model': settings.model})
+            if show.status_code == 404:
+                raise HTTPException(400, 'Server erreichbar, gewähltes Modell ist nicht installiert. Mit ollama pull auf dem Ollama-Server laden.')
+            show.raise_for_status()
+            capabilities = show.json().get('capabilities')
+            vision = 'vision' in capabilities if capabilities is not None else None
+            if vision is False:
+                raise HTTPException(400, 'Dieses Modell unterstützt keine Bilder. Ein Vision-Modell auswählen.')
+            return {'ok': True, 'models': names, 'vision': vision}
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ValueError, KeyError):
+        raise HTTPException(502, 'Ollama-Verbindung fehlgeschlagen. Basisadresse, Port und Erreichbarkeit aus dem Container prüfen.')
+
+
+def require_job(connection, job_id):
+    row = connection.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, 'Foto nicht gefunden')
+    return row
+
+
+@app.get('/api/jobs')
+def list_jobs():
+    with db.connect() as connection:
+        return [db.job_dict(row) for row in connection.execute('SELECT * FROM jobs ORDER BY uploaded_at DESC, id DESC')]
+
+
+@app.get('/api/stats')
+def stats():
+    counts = dict.fromkeys(('queued', 'processing', 'review', 'confirmed', 'failed'), 0)
+    with db.connect() as connection:
+        counts.update({r[0]: r[1] for r in connection.execute('SELECT status,COUNT(*) FROM jobs GROUP BY status')})
+    return counts
+
+
+def store_upload(content, filename, mode):
+    digest = hashlib.sha256(content).hexdigest()
+    with db.connect() as connection:
+        if connection.execute('SELECT 1 FROM jobs WHERE sha256=?', (digest,)).fetchone():
+            return None
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', Image.DecompressionBombWarning)
+        preview, captured = prepare_image(content)
+    job_id = uuid.uuid4().hex
+    photo = db.data_dir() / 'photos' / (job_id + '.jpg')
+    original = db.data_dir() / 'photos' / (job_id + '.original')
+    try:
+        photo.write_bytes(preview)
+        original.write_bytes(content)
+        with db.connect() as connection:
+            connection.execute('INSERT INTO jobs(id,sha256,filename,status,mode,uploaded_at,captured_at,captured_source) VALUES (?,?,?,?,?,?,?,?)',
+                (job_id, digest, filename, 'queued', mode, utc_now(), captured, 'EXIF' if captured else None))
+    except BaseException as exc:
+        photo.unlink(missing_ok=True)
+        original.unlink(missing_ok=True)
+        if isinstance(exc, sqlite3.IntegrityError):
+            return None
+        raise
+    return job_id
+
+
+@app.post('/api/upload')
+async def upload(files: list[UploadFile] = File(...), mode: str = Form('now')):
+    if mode not in ('now', 'night'):
+        raise HTTPException(422, 'Unbekannter Verarbeitungsmodus')
+    result = {'accepted': [], 'duplicates': [], 'rejected': []}
+    for file in files:
+        filename = (file.filename or 'Foto').replace('\\', '/').split('/')[-1][:240]
+        try:
+            content = await file.read(MAX_BYTES + 1)
+            if len(content) > MAX_BYTES:
+                raise ValueError('Datei ist größer als 25 MB')
+            job_id = await run_in_threadpool(store_upload, content, filename, mode)
+            if job_id:
+                result['accepted'].append(job_id)
+            else:
+                result['duplicates'].append(filename)
+        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            result['rejected'].append({'filename': filename, 'error': 'Ungültiges Bild, mehr als 25 MB oder mehr als 40 Megapixel. JPEG, PNG, WebP oder HEIC verwenden.'})
+        finally:
+            await file.close()
+    return result
+
+
+@app.get('/api/jobs/{job_id}/image')
+def job_image(job_id: str):
+    with db.connect() as connection:
+        require_job(connection, job_id)
+    return FileResponse(db.data_dir() / 'photos' / (job_id + '.jpg'), media_type='image/jpeg')
+
+
+@app.get('/api/jobs/{job_id}/original')
+def job_original(job_id: str):
+    with db.connect() as connection:
+        row = require_job(connection, job_id)
+    return FileResponse(db.data_dir() / 'photos' / (job_id + '.original'), filename=row['filename'], media_type='application/octet-stream')
+
+
+@app.put('/api/jobs/{job_id}')
+def correct(job_id: str, correction: Correction):
+    with db.connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = require_job(connection, job_id)
+        if row['status'] in ('queued', 'processing'):
+            raise HTTPException(409, 'Foto wird noch verarbeitet')
+        source = row['captured_source'] if correction.captured_at == row['captured_at'] else ('Manuell' if correction.captured_at else None)
+        connection.execute('UPDATE jobs SET status=?,meter_type=?,meter_number=?,readings=?,notes=?,captured_at=?,captured_source=?,error=NULL WHERE id=?',
+            ('confirmed' if correction.confirmed else 'review', correction.meter_type, correction.meter_number,
+             json.dumps([r.model_dump() for r in correction.readings]), correction.notes, correction.captured_at, source, job_id))
+        return db.job_dict(require_job(connection, job_id))
+
+
+@app.post('/api/jobs/{job_id}/retry')
+def retry(job_id: str):
+    with db.connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = require_job(connection, job_id)
+        if row['status'] in ('processing', 'confirmed'):
+            raise HTTPException(409, 'Laufende oder bestätigte Fotos können nicht neu erkannt werden. Bestätigung gegebenenfalls zuerst zurücknehmen.')
+        connection.execute("UPDATE jobs SET status='queued',error=NULL,started_at=NULL,finished_at=NULL WHERE id=?", (job_id,))
+    return {'ok': True}
+
+
+@app.delete('/api/jobs/{job_id}')
+def delete(job_id: str):
+    with db.connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = require_job(connection, job_id)
+        if row['status'] == 'processing':
+            raise HTTPException(409, 'Laufende Verarbeitung zuerst abwarten')
+        connection.execute('DELETE FROM jobs WHERE id=?', (job_id,))
+    for suffix in ('.jpg', '.original'):
+        (db.data_dir() / 'photos' / (job_id + suffix)).unlink(missing_ok=True)
+    return {'ok': True}
+
+
+@app.post('/api/queue/start')
+def start_queue():
+    with db.connect() as connection:
+        connection.execute("UPDATE jobs SET mode='now' WHERE status='queued'")
+    return {'ok': True}
+
+
+def csv_safe(value):
+    text = '' if value is None else str(value)
+    if text.lstrip().startswith(('=', '+', '-', '@', '\t', '\r', '\n')):
+        return "'" + text
+    return text
+
+
+@app.get('/api/export.csv')
+def export(confirmed_only: bool = True):
+    output = io.StringIO(newline='')
+    writer = csv.writer(output, delimiter=';')
+    writer.writerow(['Foto-ID', 'Dateiname', 'Aufnahmezeit', 'Zeitquelle', 'Uploadzeit', 'Zählertyp', 'Zählernummer', 'Register', 'Zählerstand', 'Einheit', 'Status', 'Hinweise'])
+    with db.connect() as connection:
+        rows = connection.execute('SELECT * FROM jobs' + (" WHERE status='confirmed'" if confirmed_only else '') + ' ORDER BY uploaded_at,id')
+        for row in rows:
+            for reading in json.loads(row['readings']) or [{}]:
+                writer.writerow([csv_safe(v) for v in [row['id'], row['filename'], row['captured_at'], row['captured_source'],
+                    row['uploaded_at'], {'gas': 'Gas', 'electricity': 'Strom'}.get(row['meter_type'], ''), row['meter_number'], reading.get('register'),
+                    (reading.get('value') or '').replace('.', ','), reading.get('unit'), row['status'], row['notes']]])
+    return Response('\ufeff' + output.getvalue(), media_type='text/csv; charset=utf-8', headers={'Content-Disposition': 'attachment; filename="zaehlerstaende.csv"'})
+
+
+app.mount('/static', StaticFiles(directory=STATIC), name='assets')
+app.mount('/', StaticFiles(directory=STATIC, html=True), name='static')
