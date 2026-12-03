@@ -216,7 +216,7 @@
     const row = fragment.querySelector(".reading-row");
     row.querySelector('[data-key="register"]').value = reading.register || "";
     row.querySelector('[data-key="value"]').value = reading.value || "";
-    row.querySelector('[data-key="unit"]').value = reading.unit || "kWh";
+    row.querySelector('[data-key="unit"]').value = reading.unit || ($("#editForm").meter_type.value === "gas" ? "m³" : "kWh");
     row
       .querySelector(".remove-reading")
       .addEventListener("click", () => row.remove());
@@ -255,7 +255,7 @@
         $("#editError"),
         "Dieses Foto wird noch verarbeitet und kann derzeit nicht bearbeitet werden.",
       );
-    $("#retryJobButton").hidden = job.status !== "failed";
+    $("#retryJobButton").hidden = !["failed", "review"].includes(job.status);
     $("#deleteJobButton").hidden = job.status === "processing";
     $("#saveJobButton").textContent =
       job.status === "confirmed" ? "Bestätigung erneuern" : "Bestätigen";
