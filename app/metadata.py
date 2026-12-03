@@ -49,6 +49,8 @@ def review_warnings(job: dict) -> list[str]:
             reading_prefix = f'{prefix}, Stand {reading_index}'
             if meter.get('meter_type') == 'electricity' and not str(reading.get('register') or '').strip():
                 warnings.append(f'{reading_prefix}: Register fehlt.')
+            if str(reading.get('register') or '').strip().upper() in ('L1', 'L2', 'L3'):
+                warnings.append(f'{reading_prefix}: Phasenanzeige als Register erkannt; am Foto korrigieren.')
             if reading.get('value') in (None, ''):
                 warnings.append(f'{reading_prefix}: Wert fehlt.')
             if not reading.get('unit'):

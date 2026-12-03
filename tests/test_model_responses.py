@@ -77,3 +77,40 @@ def test_truncated_thinking_has_diagnostic_and_does_not_repeat(monkeypatch, tmp_
     assert diagnostic['eval_count'] == 4096
     assert diagnostic['thinking_characters'] == len('private analysis')
     assert 'private analysis' not in error.value.raw
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_truncated_content_retries_compact_without_salvaging_partial_json(monkeypatch, tmp_path, recover):
+    path = tmp_path / 'photo.jpg'
+    path.write_bytes(photo())
+    calls = []
+    real_client = httpx.Client
+    partial = '{"notes":"' + 'repeat ' * 1000
+    valid = json.dumps({'document_type': 'meter_photo', 'meters': [{'meter_number': 'TEST001', 'readings': [{'value': '12', 'unit': 'kWh'}]}]})
+    def handle(request):
+        calls.append(json.loads(request.content))
+        success = recover and len(calls) == 2
+        return httpx.Response(200, json={'done_reason': 'stop' if success else 'length',
+            'message': {'content': valid if success else partial}})
+    monkeypatch.setattr(processing.httpx, 'Client', lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs))
+    if recover:
+        result, raw = processing.infer(path, Settings())
+        assert result.meters[0].meter_number == 'TEST001'
+        assert 'Unsicher' in result.notes
+        assert raw == valid
+    else:
+        with pytest.raises(processing.ModelResponseError) as error:
+            processing.infer(path, Settings())
+        assert error.value.raw == partial
+    assert len(calls) == 2
+    assert calls[0]['format']['properties']['notes']['maxLength'] == 240
+    assert calls[1]['format']['properties']['notes']['enum'] == ['']
+    assert calls[1]['format']['$defs']['Extraction']['properties']['notes']['enum'] == ['']
+
+
+def test_phase_register_gets_review_warning():
+    from app.metadata import review_warnings
+    warnings = review_warnings({'document_type': 'meter_photo', 'meters': [
+        {'meter_type': 'electricity', 'meter_number': 'TEST001', 'readings': [
+            {'register': 'L1', 'value': '12', 'unit': 'kWh'}]}]})
+    assert any('Phasenanzeige' in warning for warning in warnings)
