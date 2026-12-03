@@ -12,8 +12,22 @@ In Docker Standalone (auch Portainer Git Repository) verwenden:
 
 Das Compose-Setup baut das Image lokal aus Git; GHCR und Swarm sind nicht erforderlich (Swarm unterstützt `build` hier nicht). Danach im Browser `http://SERVER-IP:8080` öffnen; `APP_PORT` ändert den Port. In Portainer: **Stacks → Add stack → Repository**, obige Werte eintragen und **Deploy the stack** wählen. Der erstmalige Build benötigt Internetzugang für das Basisimage und Python-Pakete; Bilder werden ausschließlich an den eingestellten Ollama-Server gesendet. Die Daten liegen dauerhaft im benannten Volume `meter_data` unter `/data` (SQLite und Fotos). Beim Update Image neu bauen/redeployen, Volume beibehalten.
 
+### Port beim Erstellen einstellen
+
+Vor **Deploy the stack** im Bereich **Environment variables** eine Variable hinzufügen:
+
+| Name | Beispielwert | Bedeutung |
+| --- | --- | --- |
+| `APP_PORT` | `8095` | Freier Port auf eurem Docker-Server |
+
+Mit diesem Beispiel ist die App unter `http://SERVER-IP:8095` erreichbar. Ohne Angabe verwendet sie Port `8080`. Wählt einen freien Port zwischen `1` und `65535`. Die Compose-Datei muss dafür nicht geändert werden; sie verwendet `${APP_PORT:-8080}:8000`. Der interne Container-Port bleibt `8000`.
+
+Bei einem bestehenden Stack `APP_PORT` ändern und den Stack neu deployen. Das Datenvolume beibehalten. Diese Einstellung gehört zum Portainer-Stack, nicht zu den Ollama-Einstellungen in der App.
+
+Alternativ beim Start über die Kommandozeile:
+
 ```bash
-docker compose up -d --build
+APP_PORT=8095 docker compose up -d --build
 ```
 
 Der Container läuft als Nicht-root-Benutzer UID 10001, hört intern auf Port 8000 und hat genau einen Uvicorn-Worker. `/healthz` prüft die SQLite-Verbindung. Vor einem Backup Container stoppen und das Volume bzw. dessen Snapshot sichern; dadurch werden Datenbank und Fotos gemeinsam gesichert.
