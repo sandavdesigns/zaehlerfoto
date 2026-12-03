@@ -41,3 +41,19 @@ def test_empty_or_invalid_result_fails_with_downloadable_response(client, monkey
     assert client.get(f'/api/jobs/{job_id}/model-response').text == raw
     assert 'raw_response' not in job
     assert client.get('/api/jobs/missing/model-response').status_code == 404
+
+
+def test_diagnostic_distinguishes_empty_response_from_missing(client):
+    job_id = upload(client)
+    url = f'/api/jobs/{job_id}/model-response'
+    assert 'Status: queued' in client.get(url).text
+    with db.connect() as connection:
+        connection.execute("UPDATE jobs SET status='failed',raw_response='',error='Leere Antwort',model='vision:test' WHERE id=?", (job_id,))
+    text = client.get(url).text
+    assert 'leeren Antworttext' in text
+    assert 'vision:test' in text
+    with db.connect() as connection:
+        connection.execute("UPDATE jobs SET raw_response=NULL,error='Ollama-Zeitlimit überschritten' WHERE id=?", (job_id,))
+    text = client.get(url).text
+    assert 'Keine Modellantwort gespeichert' in text
+    assert 'Zeitlimit überschritten' in text

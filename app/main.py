@@ -217,7 +217,19 @@ def job_original(job_id: str):
 def model_response(job_id: str):
     with db.connect() as connection:
         row = require_job(connection, job_id)
-    return Response(row['raw_response'] or 'Noch keine Modellantwort vorhanden.',
+    raw = row['raw_response']
+    if raw is None:
+        content = ('Keine Modellantwort gespeichert.\n'
+                   f"Status: {row['status']}\nModell: {row['model'] or 'noch nicht gestartet'}\n"
+                   f"Fehler: {row['error'] or 'kein Fehler gespeichert'}\n"
+                   'Bei wartenden oder laufenden Aufträgen ist noch kein Ergebnis verfügbar.')
+    elif not raw.strip():
+        content = ('Ollama hat einen leeren Antworttext geliefert.\n'
+                   f"Status: {row['status']}\nModell: {row['model']}\n"
+                   f"Fehler: {row['error'] or 'kein Fehler gespeichert'}")
+    else:
+        content = raw
+    return Response(content,
                     media_type='text/plain; charset=utf-8',
                     headers={'Content-Disposition': 'attachment; filename="modellantwort.txt"'})
 
