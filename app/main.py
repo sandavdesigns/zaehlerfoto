@@ -10,6 +10,8 @@ import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+from typing import Literal
+from pydantic import BaseModel
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -20,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import db
 from .models import Correction, Settings
+from .metadata import filename_metadata, review_warnings
 from .processing import Worker, prepare_image, utc_now
 
 MAX_BYTES = 25 * 1024 * 1024
@@ -152,6 +155,9 @@ def store_upload(content, filename, mode):
     with warnings.catch_warnings():
         warnings.simplefilter('error', Image.DecompressionBombWarning)
         preview, captured = prepare_image(content)
+    metadata = filename_metadata(filename)
+    captured_source = 'EXIF' if captured else ('Dateiname' if metadata['captured_at'] else None)
+    captured = captured or metadata['captured_at']
     job_id = uuid.uuid4().hex
     photo = db.data_dir() / 'photos' / (job_id + '.jpg')
     original = db.data_dir() / 'photos' / (job_id + '.original')
@@ -159,8 +165,8 @@ def store_upload(content, filename, mode):
         photo.write_bytes(preview)
         original.write_bytes(content)
         with db.connect() as connection:
-            connection.execute('INSERT INTO jobs(id,sha256,filename,status,mode,uploaded_at,captured_at,captured_source) VALUES (?,?,?,?,?,?,?,?)',
-                (job_id, digest, filename, 'queued', mode, utc_now(), captured, 'EXIF' if captured else None))
+            connection.execute('INSERT INTO jobs(id,sha256,filename,status,mode,uploaded_at,captured_at,captured_source,filename_meter_hint,filename_captured_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                (job_id, digest, filename, 'queued', mode, utc_now(), captured, captured_source, metadata['meter_hint'], metadata['captured_at']))
     except BaseException as exc:
         photo.unlink(missing_ok=True)
         original.unlink(missing_ok=True)
@@ -215,10 +221,54 @@ def correct(job_id: str, correction: Correction):
         if row['status'] in ('queued', 'processing'):
             raise HTTPException(409, 'Foto wird noch verarbeitet')
         source = row['captured_source'] if correction.captured_at == row['captured_at'] else ('Manuell' if correction.captured_at else None)
-        connection.execute('UPDATE jobs SET status=?,meter_type=?,meter_number=?,readings=?,notes=?,captured_at=?,captured_source=?,error=NULL WHERE id=?',
-            ('confirmed' if correction.confirmed else 'review', correction.meter_type, correction.meter_number,
-             json.dumps([r.model_dump() for r in correction.readings]), correction.notes, correction.captured_at, source, job_id))
+        meters = [meter.model_dump() for meter in correction.meters]
+        candidate = {**db.job_dict(row), 'meters': meters, 'document_type': correction.document_type,
+                     'notes': correction.notes, 'captured_at': correction.captured_at, 'captured_source': source}
+        warnings = review_warnings(candidate)
+        if correction.confirmed and warnings and not correction.warnings_acknowledged:
+            raise HTTPException(422, 'Bitte die Prüfhinweise kontrollieren und ausdrücklich bestätigen: ' + ' '.join(warnings))
+        first = meters[0] if meters else {}
+        connection.execute('UPDATE jobs SET status=?,meter_type=?,meter_number=?,readings=?,meters=?,document_type=?,notes=?,captured_at=?,captured_source=?,warnings_acknowledged=?,error=NULL WHERE id=?',
+            ('confirmed' if correction.confirmed else 'review', first.get('meter_type'), first.get('meter_number'),
+             json.dumps(first.get('readings', [])), json.dumps(meters), correction.document_type, correction.notes,
+             correction.captured_at, source, int(correction.confirmed and correction.warnings_acknowledged), job_id))
         return db.job_dict(require_job(connection, job_id))
+
+
+class Rotation(BaseModel):
+    degrees: Literal[90, 180, 270]
+
+
+@app.post('/api/jobs/{job_id}/rotate')
+def rotate_job(job_id: str, rotation: Rotation):
+    photo = None
+    old_bytes = None
+    try:
+        with db.connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            row = require_job(connection, job_id)
+            if row['status'] in ('queued', 'processing'):
+                raise HTTPException(409, 'Laufende oder wartende Fotos können nicht gedreht werden. Erst Verarbeitung abwarten.')
+            photo = db.data_dir() / 'photos' / (job_id + '.jpg')
+            old_bytes = photo.read_bytes()
+            with Image.open(io.BytesIO(old_bytes)) as image:
+                output = io.BytesIO()
+                image.rotate(-rotation.degrees, expand=True).save(output, 'JPEG', quality=95)
+            temporary = photo.with_suffix('.rotate.tmp')
+            try:
+                temporary.write_bytes(output.getvalue())
+                os.replace(temporary, photo)
+            finally:
+                temporary.unlink(missing_ok=True)
+            connection.execute("UPDATE jobs SET rotation_clockwise=(rotation_clockwise+?)%360,warnings_acknowledged=0,status=CASE WHEN status='confirmed' THEN 'review' ELSE status END WHERE id=?",
+                               (rotation.degrees, job_id))
+            result = db.job_dict(require_job(connection, job_id))
+        return result
+    except Exception:
+        # Restore the preview if the database transaction failed; original never changes.
+        if photo is not None and old_bytes is not None:
+            photo.write_bytes(old_bytes)
+        raise
 
 
 @app.post('/api/jobs/{job_id}/retry')
@@ -228,7 +278,7 @@ def retry(job_id: str):
         row = require_job(connection, job_id)
         if row['status'] in ('processing', 'confirmed'):
             raise HTTPException(409, 'Laufende oder bestätigte Fotos können nicht neu erkannt werden. Bestätigung gegebenenfalls zuerst zurücknehmen.')
-        connection.execute("UPDATE jobs SET status='queued',error=NULL,started_at=NULL,finished_at=NULL WHERE id=?", (job_id,))
+        connection.execute("UPDATE jobs SET status='queued',error=NULL,started_at=NULL,finished_at=NULL,warnings_acknowledged=0 WHERE id=?", (job_id,))
     return {'ok': True}
 
 
@@ -263,14 +313,18 @@ def csv_safe(value):
 def export(confirmed_only: bool = True):
     output = io.StringIO(newline='')
     writer = csv.writer(output, delimiter=';')
-    writer.writerow(['Foto-ID', 'Dateiname', 'Aufnahmezeit', 'Zeitquelle', 'Uploadzeit', 'Zählertyp', 'Zählernummer', 'Register', 'Zählerstand', 'Einheit', 'Status', 'Hinweise'])
+    writer.writerow(['Foto-ID', 'Dateiname', 'Aufnahmezeit', 'Zeitquelle', 'Uploadzeit', 'Zählertyp', 'Zählernummer', 'Register', 'Zählerstand', 'Einheit', 'Status', 'Hinweise', 'Dokumenttyp', 'Zählerposition', 'Ablesedatum auf Beleg', 'Dateiname-Zählerhinweis', 'Prüfhinweise'])
     with db.connect() as connection:
         rows = connection.execute('SELECT * FROM jobs' + (" WHERE status='confirmed'" if confirmed_only else '') + ' ORDER BY uploaded_at,id')
         for row in rows:
-            for reading in json.loads(row['readings']) or [{}]:
-                writer.writerow([csv_safe(v) for v in [row['id'], row['filename'], row['captured_at'], row['captured_source'],
-                    row['uploaded_at'], {'gas': 'Gas', 'electricity': 'Strom'}.get(row['meter_type'], ''), row['meter_number'], reading.get('register'),
-                    (reading.get('value') or '').replace('.', ','), reading.get('unit'), row['status'], row['notes']]])
+            job = db.job_dict(row)
+            for position, meter in enumerate(job['meters'] or [{}], 1):
+                for reading in meter.get('readings', []) or [{}]:
+                    notes = ' | '.join(filter(None, [job['notes'], meter.get('notes')]))
+                    writer.writerow([csv_safe(v) for v in [row['id'], row['filename'], row['captured_at'], row['captured_source'],
+                        row['uploaded_at'], {'gas': 'Gas', 'electricity': 'Strom'}.get(meter.get('meter_type'), ''), meter.get('meter_number'), reading.get('register'),
+                        (reading.get('value') or '').replace('.', ','), reading.get('unit'), row['status'], notes,
+                        job['document_type'], position, meter.get('reading_date'), job['filename_meter_hint'], ' | '.join(job['warnings'])]])
     return Response('\ufeff' + output.getvalue(), media_type='text/csv; charset=utf-8', headers={'Content-Disposition': 'attachment; filename="zaehlerstaende.csv"'})
 
 

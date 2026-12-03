@@ -6,9 +6,8 @@
     filter: "all",
     search: "",
     editingId: null,
-    refreshTimer: null,
-    uploading: false,
     settings: null,
+    uploading: false,
   };
   const labels = {
     queued: "Ausstehend",
@@ -16,6 +15,12 @@
     review: "Prüfung nötig",
     confirmed: "Bestätigt",
     failed: "Fehlgeschlagen",
+  };
+  const docLabels = {
+    meter_photo: "Zählerfoto",
+    reading_form: "Ableseformular",
+    other: "Sonstiges",
+    unknown: "Unbekannt",
   };
   const el = {
     list: $("#jobList"),
@@ -27,10 +32,27 @@
     settings: $("#settingsDialog"),
     edit: $("#editDialog"),
   };
-  const text = (value) => (value == null || value === "" ? "–" : String(value));
+  const metersOf = (job) =>
+    Array.isArray(job.meters)
+      ? job.meters
+      : [
+          {
+            meter_type: job.meter_type || null,
+            meter_number: job.meter_number || null,
+            readings: job.readings || [],
+            notes: "",
+            reading_date: null,
+          },
+        ];
+  const meterType = (type) =>
+    type === "electricity"
+      ? "Strom"
+      : type === "gas"
+        ? "Gas"
+        : "Zählertyp offen";
   function message(container, value, success = false) {
     const item = document.createElement("div");
-    item.className = `message${success ? " success" : ""}`;
+    item.className = "message" + (success ? " success" : "");
     item.textContent = value;
     container.append(item);
   }
@@ -39,10 +61,10 @@
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
       try {
-        const payload = await response.json();
-        detail = Array.isArray(payload.detail)
-          ? payload.detail.map((item) => item.msg || String(item)).join(" ")
-          : payload.detail || detail;
+        const p = await response.json();
+        detail = Array.isArray(p.detail)
+          ? p.detail.map((x) => x.msg || String(x)).join(" ")
+          : p.detail || detail;
       } catch (_) {}
       throw new Error(detail);
     }
@@ -59,58 +81,111 @@
       timeStyle: "medium",
     }).format(date);
   }
-  function badge(status) {
-    const item = document.createElement("span");
-    item.className = `badge status-${status}`;
-    item.textContent = labels[status] || status;
-    return item;
-  }
-  function values(job) {
+  function readingsText(meters) {
     return (
-      (job.readings || [])
-        .filter((row) => row && row.value != null)
-        .map((row) =>
-          `${row.register ? `${row.register}: ` : ""}${row.value} ${row.unit || ""}`.trim(),
+      meters
+        .flatMap((meter) =>
+          (meter.readings || [])
+            .filter((row) => row && row.value != null)
+            .map((row) =>
+              `${meter.meter_number ? meter.meter_number + ": " : ""}${row.register ? row.register + " " : ""}${row.value} ${row.unit || ""}`.trim(),
+            ),
         )
         .join(" · ") || "Noch keine Werte"
     );
   }
+  function badge(value, kind) {
+    const node = document.createElement("span");
+    node.className = "badge " + kind;
+    node.textContent = value;
+    return node;
+  }
+  function warningsNode(warnings) {
+    const box = document.createElement("div");
+    box.className = "warning-banner";
+    const title = document.createElement("strong");
+    title.textContent = "Hinweis zur Prüfung";
+    const list = document.createElement("ul");
+    warnings.forEach((warning) => {
+      const item = document.createElement("li");
+      item.textContent = warning;
+      list.append(item);
+    });
+    box.append(title, list);
+    return box;
+  }
   function renderJobs() {
     el.list.replaceChildren();
     const query = state.search.toLocaleLowerCase("de");
-    const jobs = state.jobs.filter(
-      (job) =>
+    const jobs = state.jobs.filter((job) => {
+      const meters = metersOf(job);
+      const searchable = [
+        job.filename,
+        job.filename_meter_hint,
+        job.notes,
+        job.document_type,
+        ...meters.flatMap((m) => [
+          m.meter_number,
+          m.meter_type,
+          m.notes,
+          m.reading_date,
+          ...(m.readings || []).map(
+            (r) => `${r.register || ""} ${r.value || ""} ${r.unit || ""}`,
+          ),
+        ]),
+      ]
+        .join(" ")
+        .toLocaleLowerCase("de");
+      return (
         (state.filter === "all" || job.status === state.filter) &&
-        [job.filename, job.meter_number, values(job)]
-          .join(" ")
-          .toLocaleLowerCase("de")
-          .includes(query),
-    );
+        searchable.includes(query)
+      );
+    });
     el.empty.hidden = jobs.length > 0;
-    for (const job of jobs) {
-      const card = document.createElement("article");
+    jobs.forEach((job) => {
+      const meters = metersOf(job),
+        card = document.createElement("article"),
+        image = document.createElement("img"),
+        main = document.createElement("div"),
+        title = document.createElement("div"),
+        meta = document.createElement("div"),
+        value = document.createElement("div"),
+        badges = document.createElement("div"),
+        action = document.createElement("button");
       card.className = "job";
-      const image = document.createElement("img");
       image.src = `/api/jobs/${encodeURIComponent(job.id)}/image`;
-      image.alt = `Vorschau: ${text(job.filename)}`;
+      image.alt = `Vorschau: ${job.filename || "Zählerfoto"}`;
       image.loading = "lazy";
       image.onerror = () => {
         image.removeAttribute("src");
         image.alt = "Vorschau nicht verfügbar";
       };
-      const main = document.createElement("div");
       main.className = "job-main";
-      const title = document.createElement("div");
       title.className = "job-title";
-      title.textContent = job.meter_number || job.filename;
-      const meta = document.createElement("div");
+      title.textContent =
+        meters
+          .map((m) => m.meter_number)
+          .filter(Boolean)
+          .join(", ") || job.filename;
       meta.className = "job-meta";
-      meta.textContent = `${job.meter_type === "electricity" ? "Strom" : job.meter_type === "gas" ? "Gas" : "Zählertyp offen"} · ${job.captured_at ? `Ablesezeit: ${formatDate(job.captured_at)}` : `Uploadzeit: ${formatDate(job.uploaded_at)}`}`;
-      const value = document.createElement("div");
+      const types = [
+        ...new Set(meters.map((m) => meterType(m.meter_type))),
+      ].join(", ");
+      meta.textContent = `${types} · ${job.captured_at ? "Erfasst: " + formatDate(job.captured_at) : "Upload: " + formatDate(job.uploaded_at)}${job.captured_source ? " · Quelle: " + job.captured_source : ""}`;
       value.className = "job-value";
-      value.textContent = job.error ? `Fehler: ${job.error}` : values(job);
+      value.textContent = job.error
+        ? "Fehler: " + job.error
+        : readingsText(meters);
+      badges.className = "job-badges";
+      badges.append(
+        badge(
+          docLabels[job.document_type] || docLabels.unknown,
+          "document-badge",
+        ),
+        badge(labels[job.status] || job.status, "status-" + job.status),
+      );
       main.append(title, meta, value);
-      const action = document.createElement("button");
+      if (job.warnings?.length) main.append(warningsNode(job.warnings));
       action.className = "button secondary";
       action.type = "button";
       action.textContent =
@@ -120,19 +195,16 @@
             ? "Prüfen"
             : "Details";
       action.addEventListener("click", () => openEdit(job));
-      card.append(image, main, badge(job.status), action);
+      card.append(image, main, badges, action);
       el.list.append(card);
-    }
+    });
   }
   function setConnection(settings) {
     const node = $("#connectionState");
-    if (settings?.paused) {
-      node.textContent = "Warteschlange pausiert";
-      node.classList.remove("online");
-    } else {
-      node.textContent = "Verbunden";
-      node.classList.add("online");
-    }
+    node.textContent = settings?.paused
+      ? "Warteschlange pausiert"
+      : "Verbunden";
+    node.classList.toggle("online", !settings?.paused);
   }
   async function refresh({ stats = true } = {}) {
     if (el.edit.open) return;
@@ -143,6 +215,7 @@
       state.jobs = Array.isArray(jobs) ? jobs : [];
       state.settings = settings;
       renderJobs();
+      setConnection(settings);
       if (counts) {
         $("#statQueued").textContent =
           (counts.queued || 0) + (counts.processing || 0);
@@ -150,38 +223,230 @@
         $("#statConfirmed").textContent = counts.confirmed || 0;
         $("#statFailed").textContent = counts.failed || 0;
       }
-      setConnection(settings);
     } catch (_) {
       $("#connectionState").textContent = "Server nicht erreichbar";
       $("#connectionState").classList.remove("online");
     }
   }
-  async function uploadFiles(files) {
-    if (state.uploading) {
+  function addReading(container, reading = {}) {
+    const fragment = $("#readingTemplate").content.cloneNode(true),
+      row = fragment.querySelector(".reading-row");
+    row.querySelector('[data-key="register"]').value = reading.register || "";
+    row.querySelector('[data-key="value"]').value = reading.value || "";
+    row.querySelector('[data-key="unit"]').value = reading.unit || "";
+    row
+      .querySelector(".remove-reading")
+      .addEventListener("click", () => row.remove());
+    container.append(fragment);
+  }
+  function renumber() {
+    const cards = $("#meters").querySelectorAll(".meter-card");
+    cards.forEach((card, index) => {
+      $(".meter-card-title", card).textContent = `Zähler ${index + 1}`;
+      $(".remove-meter", card).hidden = cards.length === 1;
+    });
+  }
+  function addMeter(meter = {}) {
+    const fragment = $("#meterTemplate").content.cloneNode(true),
+      card = fragment.querySelector(".meter-card");
+    ["meter_type", "meter_number", "reading_date", "notes"].forEach((key) => {
+      card.querySelector(`[data-key="${key}"]`).value = meter[key] || "";
+    });
+    $(".remove-meter", card).addEventListener("click", () => {
+      card.remove();
+      renumber();
+    });
+    $(".add-reading", card).addEventListener("click", () =>
+      addReading($(".readings", card)),
+    );
+    (meter.readings?.length ? meter.readings : [{}]).forEach((reading) =>
+      addReading($(".readings", card), reading),
+    );
+    if (meter.warnings?.length) card.append(warningsNode(meter.warnings));
+    $("#meters").append(fragment);
+    renumber();
+  }
+  function showWarnings(job) {
+    const warnings = job.warnings || [],
+      box = $("#editWarnings"),
+      acknowledgement = $("#warningsAcknowledgement"),
+      form = $("#editForm");
+    box.replaceChildren();
+    box.hidden = !warnings.length;
+    if (warnings.length) {
+      const node = warningsNode(warnings);
+      while (node.firstChild) box.append(node.firstChild);
+    }
+    acknowledgement.hidden = !warnings.length;
+    form.elements.warnings_acknowledged.checked = Boolean(
+      job.warnings_acknowledged,
+    );
+  }
+  function setEditDisabled(disabled) {
+    $("#editForm")
+      .querySelectorAll(
+        "input, select, textarea, #addMeterButton, .remove-meter, .add-reading, .remove-reading",
+      )
+      .forEach((field) => {
+        field.disabled = disabled;
+      });
+    [
+      "#saveDraftButton",
+      "#saveJobButton",
+      "#rotateLeftButton",
+      "#rotateRightButton",
+    ].forEach((id) => {
+      $(id).hidden = disabled;
+    });
+  }
+  function openEdit(job) {
+    state.editingId = job.id;
+    const form = $("#editForm"),
+      meters = metersOf(job),
+      busy = ["queued", "processing"].includes(job.status);
+    $("#editTitle").textContent =
+      meters
+        .map((m) => m.meter_number)
+        .filter(Boolean)
+        .join(", ") || job.filename;
+    $("#editImage").src = `/api/jobs/${encodeURIComponent(job.id)}/image`;
+    $("#editFilename").textContent = job.filename_meter_hint
+      ? `${job.filename} · Nummernhinweis aus Dateiname: ${job.filename_meter_hint}`
+      : job.filename;
+    $("#originalDownload").href =
+      `/api/jobs/${encodeURIComponent(job.id)}/original`;
+    form.elements.document_type.value = job.document_type || "unknown";
+    form.elements.captured_at.value = job.captured_at || "";
+    form.elements.notes.value = job.notes || "";
+    $("#captureMetadata").textContent =
+      `Aufnahmezeit: ${formatDate(job.captured_at)} · Quelle: ${job.captured_source || "nicht vorhanden"}${job.filename_captured_at ? " · Dateiname-Zeit: " + formatDate(job.filename_captured_at) : ""}`;
+    $("#meters").replaceChildren();
+    meters.forEach(addMeter);
+    showWarnings(job);
+    setEditDisabled(busy);
+    $("#editError").replaceChildren();
+    if (busy)
       message(
+        $("#editError"),
+        "Dieses Foto wird noch verarbeitet und kann derzeit nicht bearbeitet oder gedreht werden.",
+      );
+    $("#retryJobButton").hidden = !["failed", "review"].includes(job.status);
+    $("#deleteJobButton").hidden = job.status === "processing";
+    $("#saveJobButton").textContent =
+      job.status === "confirmed" ? "Bestätigung erneuern" : "Bestätigen";
+    el.edit.showModal();
+  }
+  function editPayload(confirmed) {
+    const form = $("#editForm");
+    const meters = Array.from($("#meters").querySelectorAll(".meter-card")).map(
+      (card) => ({
+        meter_type: card.querySelector('[data-key="meter_type"]').value || null,
+        meter_number:
+          card.querySelector('[data-key="meter_number"]').value.trim() || null,
+        reading_date:
+          card.querySelector('[data-key="reading_date"]').value || null,
+        notes: card.querySelector('[data-key="notes"]').value.trim(),
+        readings: Array.from(
+          $(".readings", card).querySelectorAll(".reading-row"),
+        )
+          .map((row) => ({
+            register:
+              row.querySelector('[data-key="register"]').value.trim() || null,
+            value: row.querySelector('[data-key="value"]').value.trim() || null,
+            unit: row.querySelector('[data-key="unit"]').value || null,
+          }))
+          .filter((row) => row.value || row.register),
+      }),
+    );
+    return {
+      meters,
+      document_type: form.elements.document_type.value,
+      notes: form.elements.notes.value.trim(),
+      captured_at: form.elements.captured_at.value.trim() || null,
+      confirmed,
+      warnings_acknowledged: form.elements.warnings_acknowledged.checked,
+    };
+  }
+  async function saveEdit(event) {
+    event.preventDefault();
+    const confirmed = event.submitter?.dataset.confirmed === "true",
+      errors = $("#editError");
+    errors.replaceChildren();
+    if (
+      confirmed &&
+      !$("#warningsAcknowledgement").hidden &&
+      !$("#editForm").elements.warnings_acknowledged.checked
+    )
+      return message(
+        errors,
+        "Bitte bestätige zuerst, dass du die Hinweise geprüft hast.",
+      );
+    try {
+      await request(`/api/jobs/${encodeURIComponent(state.editingId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editPayload(confirmed)),
+      });
+      el.edit.close();
+      await refresh();
+    } catch (error) {
+      message(errors, error.message);
+      if (error.message.includes("Prüfhinweise"))
+        $("#warningsAcknowledgement").hidden = false;
+    }
+  }
+  async function rotate(degrees) {
+    const errors = $("#editError");
+    errors.replaceChildren();
+    try {
+      const updated = await request(
+        `/api/jobs/${encodeURIComponent(state.editingId)}/rotate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ degrees }),
+        },
+      );
+      const i = state.jobs.findIndex((job) => job.id === updated.id);
+      if (i >= 0) state.jobs[i] = updated;
+      $("#editImage").src =
+        `/api/jobs/${encodeURIComponent(state.editingId)}/image?rotation=${encodeURIComponent(updated.rotation_clockwise || 0)}&t=${Date.now()}`;
+      showWarnings(updated);
+      $("#retryJobButton").hidden = !["failed", "review"].includes(
+        updated.status,
+      );
+      $("#saveJobButton").textContent = "Bestätigen";
+      message(
+        errors,
+        "Vorschau gedreht. Eingaben bleiben erhalten; eine frühere Bestätigung wurde aufgehoben.",
+        true,
+      );
+    } catch (error) {
+      message(errors, error.message);
+    }
+  }
+  async function uploadFiles(files) {
+    if (state.uploading)
+      return message(
         el.messages,
         "Ein Upload läuft bereits. Bitte warte, bis er abgeschlossen ist.",
       );
-      return;
-    }
     const chosen = Array.from(files);
     if (!chosen.length) return;
-    if (chosen.length > 100) {
-      message(
+    if (chosen.length > 100)
+      return message(
         el.messages,
         "Bitte höchstens 100 Fotos auf einmal auswählen. Es wurde nichts hochgeladen.",
       );
-      return;
-    }
     state.uploading = true;
     el.messages.replaceChildren();
     el.progress.hidden = false;
     try {
       for (let i = 0; i < chosen.length; i += 1) {
-        const file = chosen[i];
+        const file = chosen[i],
+          data = new FormData();
         el.progressBar.style.width = `${Math.round((i / chosen.length) * 100)}%`;
         el.progressText.textContent = `${i + 1} von ${chosen.length}: ${file.name}`;
-        const data = new FormData();
         data.append("files", file);
         data.append("mode", $("#uploadMode").value);
         try {
@@ -191,10 +456,9 @@
           });
           if (result.duplicates?.length)
             message(el.messages, `${file.name}: bereits vorhanden.`);
-          if (result.rejected?.length)
-            result.rejected.forEach((item) =>
-              message(el.messages, `${item.filename}: ${item.error}`),
-            );
+          result.rejected?.forEach((item) =>
+            message(el.messages, `${item.filename}: ${item.error}`),
+          );
           if (result.accepted?.length)
             message(el.messages, `${file.name}: hinzugefügt.`, true);
         } catch (error) {
@@ -211,98 +475,11 @@
       }, 2500);
     }
   }
-  function addReading(reading = {}) {
-    const fragment = $("#readingTemplate").content.cloneNode(true);
-    const row = fragment.querySelector(".reading-row");
-    row.querySelector('[data-key="register"]').value = reading.register || "";
-    row.querySelector('[data-key="value"]').value = reading.value || "";
-    row.querySelector('[data-key="unit"]').value = reading.unit || ($("#editForm").meter_type.value === "gas" ? "m³" : "kWh");
-    row
-      .querySelector(".remove-reading")
-      .addEventListener("click", () => row.remove());
-    $("#readings").append(fragment);
-  }
-  function setEditDisabled(disabled) {
-    $("#editForm")
-      .querySelectorAll(
-        "input, select, textarea, #addReadingButton, .remove-reading",
-      )
-      .forEach((field) => {
-        field.disabled = disabled;
-      });
-    $("#saveDraftButton").hidden = disabled;
-    $("#saveJobButton").hidden = disabled;
-  }
-  function openEdit(job) {
-    state.editingId = job.id;
-    $("#editTitle").textContent = job.meter_number || job.filename;
-    $("#editImage").src = `/api/jobs/${encodeURIComponent(job.id)}/image`;
-    $("#editFilename").textContent = job.filename;
-    $("#originalDownload").href =
-      `/api/jobs/${encodeURIComponent(job.id)}/original`;
-    const form = $("#editForm");
-    form.meter_type.value = job.meter_type || "";
-    form.meter_number.value = job.meter_number || "";
-    form.captured_at.value = job.captured_at || "";
-    form.notes.value = job.notes || "";
-    $("#readings").replaceChildren();
-    (job.readings?.length ? job.readings : [{}]).forEach(addReading);
-    const busy = ["queued", "processing"].includes(job.status);
-    setEditDisabled(busy);
-    $("#editError").replaceChildren();
-    if (busy)
-      message(
-        $("#editError"),
-        "Dieses Foto wird noch verarbeitet und kann derzeit nicht bearbeitet werden.",
-      );
-    $("#retryJobButton").hidden = !["failed", "review"].includes(job.status);
-    $("#deleteJobButton").hidden = job.status === "processing";
-    $("#saveJobButton").textContent =
-      job.status === "confirmed" ? "Bestätigung erneuern" : "Bestätigen";
-    el.edit.showModal();
-  }
-  function editPayload(confirmed) {
-    const form = $("#editForm");
-    const readings = Array.from($("#readings").querySelectorAll(".reading-row"))
-      .map((row) => ({
-        register:
-          row.querySelector('[data-key="register"]').value.trim() || null,
-        value: row.querySelector('[data-key="value"]').value.trim() || null,
-        unit: row.querySelector('[data-key="unit"]').value,
-      }))
-      .filter((row) => row.value || row.register);
-    return {
-      meter_type: form.meter_type.value || null,
-      meter_number: form.meter_number.value.trim() || null,
-      captured_at: form.captured_at.value.trim() || null,
-      notes: form.notes.value.trim(),
-      readings,
-      confirmed,
-    };
-  }
-  async function saveEdit(event) {
-    event.preventDefault();
-    const errors = $("#editError");
-    errors.replaceChildren();
-    try {
-      await request(`/api/jobs/${encodeURIComponent(state.editingId)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          editPayload(event.submitter?.dataset.confirmed === "true"),
-        ),
-      });
-      el.edit.close();
-      await refresh();
-    } catch (error) {
-      message(errors, error.message);
-    }
-  }
   async function loadSettings() {
     try {
-      const settings = await request("/api/settings");
+      const settings = await request("/api/settings"),
+        form = $("#settingsForm");
       state.settings = settings;
-      const form = $("#settingsForm");
       [
         "ollama_url",
         "model",
@@ -311,9 +488,10 @@
         "night_end",
         "timezone",
       ].forEach((key) => {
-        form[key].value = settings[key] ?? "";
+        form.elements[key].value = settings[key] ?? "";
       });
-      form.paused.checked = Boolean(settings.paused);
+      form.elements.paused.checked = Boolean(settings.paused);
+      form.elements.auto_rotate.checked = Boolean(settings.auto_rotate);
     } catch (error) {
       $("#testResult").textContent =
         `Einstellungen konnten nicht geladen werden: ${error.message}`;
@@ -321,10 +499,11 @@
   }
   async function saveSettings(event) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const payload = Object.fromEntries(new FormData(form).entries());
+    const form = event.currentTarget,
+      payload = Object.fromEntries(new FormData(form).entries());
     payload.timeout_seconds = Number(payload.timeout_seconds);
-    payload.paused = form.paused.checked;
+    payload.paused = form.elements.paused.checked;
+    payload.auto_rotate = form.elements.auto_rotate.checked;
     try {
       await request("/api/settings", {
         method: "PUT",
@@ -339,23 +518,23 @@
     }
   }
   async function testConnection() {
-    const form = $("#settingsForm");
-    const out = $("#testResult");
-    out.textContent = "Verbindung wird getestet…";
+    const form = $("#settingsForm"),
+      output = $("#testResult");
+    output.textContent = "Verbindung wird getestet…";
     try {
       const result = await request("/api/ollama/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ollama_url: form.ollama_url.value,
-          model: form.model.value,
+          ollama_url: form.elements.ollama_url.value,
+          model: form.elements.model.value,
         }),
       });
-      out.textContent = result.ok
-        ? `Erreichbar${result.vision === false ? " – das Modell meldet keine Bildunterstützung." : ""}${result.models?.length ? ` (${result.models.length} Modelle gefunden)` : ""}`
+      output.textContent = result.ok
+        ? `Erreichbar (${result.models?.length || 0} Modelle gefunden)`
         : "Verbindung nicht erfolgreich.";
     } catch (error) {
-      out.textContent = `Test fehlgeschlagen: ${error.message}`;
+      output.textContent = `Test fehlgeschlagen: ${error.message}`;
     }
   }
   $("#fileInput").addEventListener("change", (event) => {
@@ -404,16 +583,10 @@
     );
   $("#settingsForm").addEventListener("submit", saveSettings);
   $("#testConnectionButton").addEventListener("click", testConnection);
-  $("#addReadingButton").addEventListener("click", () => addReading());
+  $("#addMeterButton").addEventListener("click", () => addMeter());
   $("#editForm").addEventListener("submit", saveEdit);
-  $("#editForm").meter_type.addEventListener("change", (event) => {
-    const unit = event.target.value === "gas" ? "m³" : "kWh";
-    $("#readings")
-      .querySelectorAll('[data-key="unit"]')
-      .forEach((field) => {
-        field.value = unit;
-      });
-  });
+  $("#rotateLeftButton").addEventListener("click", () => rotate(270));
+  $("#rotateRightButton").addEventListener("click", () => rotate(90));
   $("#retryJobButton").addEventListener("click", async () => {
     try {
       await request(`/api/jobs/${encodeURIComponent(state.editingId)}/retry`, {
@@ -440,22 +613,20 @@
   $("#startQueueButton").addEventListener("click", async () => {
     try {
       await request("/api/queue/start", { method: "POST" });
+      await refresh();
       if (state.settings?.paused)
         message(
           el.messages,
-          "Warteschlange ist pausiert: Aufträge wurden auf „Jetzt“ gesetzt, starten aber erst nach dem Fortsetzen.",
+          "Die Aufträge sind auf Sofortverarbeitung gesetzt. Bitte die Pause in den Einstellungen aufheben.",
         );
-      await refresh();
     } catch (error) {
       message(el.messages, `Warteschlange: ${error.message}`);
     }
   });
-  $("#exportAllButton").addEventListener("click", () => {
-    window.location.assign("/api/export.csv?confirmed_only=false");
-  });
-  refresh();
-  state.refreshTimer = window.setInterval(refresh, 10000);
-  window.addEventListener("beforeunload", () =>
-    clearInterval(state.refreshTimer),
+  $("#exportAllButton").addEventListener("click", () =>
+    window.location.assign("/api/export.csv?confirmed_only=false"),
   );
+  refresh();
+  const timer = window.setInterval(refresh, 10000);
+  window.addEventListener("beforeunload", () => clearInterval(timer));
 })();

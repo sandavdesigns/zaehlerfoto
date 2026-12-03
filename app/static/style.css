@@ -416,7 +416,7 @@ a:focus-visible {
 }
 .job {
   display: grid;
-  grid-template-columns: 62px 1fr auto;
+  grid-template-columns: 62px 1fr auto auto;
   gap: 1rem;
   align-items: center;
   border: 1px solid var(--line);
@@ -455,6 +455,29 @@ a:focus-visible {
   padding: 0.2rem 0.45rem;
   font-size: 0.7rem;
   font-weight: 800;
+}
+.job-badges {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.3rem;
+}
+.document-badge {
+  color: #315a77;
+  background: #e1edf5;
+}
+.warning-banner {
+  margin-top: 0.55rem;
+  padding: 0.55rem 0.7rem;
+  border-left: 3px solid var(--orange);
+  border-radius: 0 7px 7px 0;
+  background: #fff3df;
+  color: #75441f;
+  font-size: 0.8rem;
+}
+.warning-banner ul {
+  margin: 0.2rem 0 0;
+  padding-left: 1.15rem;
 }
 .status-queued {
   color: #825b10;
@@ -613,6 +636,54 @@ legend {
   max-height: 530px;
   object-fit: contain;
 }
+.document-fields {
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 0.9rem;
+}
+.meter-editor-head,
+.meter-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+.meter-editor-head {
+  font-size: 0.88rem;
+  font-weight: 700;
+  margin-bottom: 0.55rem;
+}
+.meters {
+  display: grid;
+  gap: 0.75rem;
+}
+.meter-card {
+  border: 1px solid var(--line);
+  background: #fbfcf8;
+  border-radius: 9px;
+  padding: 0.85rem;
+}
+.meter-card-head {
+  margin-bottom: 0.7rem;
+}
+.meter-card > label {
+  margin-bottom: 0.7rem;
+}
+.acknowledgement {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin-top: 1rem;
+  padding: 0.7rem;
+  border-radius: 8px;
+  background: #fff3df;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.acknowledgement input {
+  width: auto;
+  margin-top: 0.2rem;
+}
 .edit-grid figcaption {
   padding: 0.45rem 0.6rem;
   font-size: 0.75rem;
@@ -693,6 +764,11 @@ legend {
   }
   .job > button {
     grid-column: 2;
+  }
+  .job-badges {
+    grid-column: 2;
+    flex-direction: row;
+    align-items: center;
   }
   .edit-grid {
     grid-template-columns: 1fr;

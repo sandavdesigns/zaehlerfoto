@@ -10,7 +10,7 @@ In Docker Standalone (auch Portainer Git Repository) verwenden:
 - Reference: `refs/heads/main`
 - Compose-Datei: `compose.yaml`
 
-Das normale `compose.yaml` verwendet das öffentliche, von CI gebaute Image `ghcr.io/sandavdesigns/zaehlerfoto:latest`; ein optionaler `APP_IMAGE`-Wert kann das Image überschreiben. Ein Registry-Login ist nicht erforderlich, sobald das Paket öffentlich ist. Danach im Browser `http://SERVER-IP:8080` öffnen; `APP_PORT` ändert den Port. In Portainer: **Stacks → Add stack → Repository**, obige Werte eintragen, ausdrücklich `compose.yaml` auswählen und **Deploy the stack** wählen. Die Daten liegen dauerhaft im benannten Volume `meter_data` unter `/data` (SQLite und Fotos). Beim Update das neueste Image laden und den Stack neu deployen; das Volume beibehalten.
+Das normale `compose.yaml` verwendet das öffentliche, von CI gebaute Image `ghcr.io/sandavdesigns/zaehlerfoto:latest`; ein optionaler `APP_IMAGE`-Wert kann das Image überschreiben. Das Paket ist öffentlich; ein Registry-Login ist nicht erforderlich. Danach im Browser `http://SERVER-IP:8080` öffnen; `APP_PORT` ändert den Port. In Portainer: **Stacks → Add stack → Repository**, obige Werte eintragen, ausdrücklich `compose.yaml` auswählen und **Deploy the stack** wählen. Die Daten liegen dauerhaft im benannten Volume `meter_data` unter `/data` (SQLite und Fotos). Beim Update das neueste Image laden und den Stack neu deployen; das Volume beibehalten.
 
 ### Port beim Erstellen einstellen
 
@@ -63,11 +63,28 @@ Der Web-Container benötigt keine GPU; die Bilderkennung läuft auf eurem vorhan
 
 Der Nachtlauf ist standardmäßig 22:00–06:00 Uhr (Zeitzone Europe/Berlin), editierbar in den Einstellungen. Es gibt eine einzelne Warteschlange: Beim Pausieren beendet das aktuelle Foto seine Verarbeitung, danach pausiert die Queue. Nach einem Neustart werden laufende Verarbeitungseinträge wieder eingereiht. Ergebnisse können geprüft, bestätigt oder bearbeitet werden.
 
-Fotos werden einzeln oder per Mehrfachauswahl hochgeladen, nicht als ZIP. Das Original bleibt erhalten; zusätzlich wird ein orientiertes, auf maximal 2400 px verkleinertes JPEG gespeichert. Je Datei gelten 25 MB und 40 MP. HEIC wird unterstützt. Doppelte Uploads werden nur bei identischen Bytes per SHA-256 erkannt. Für den Messzeitpunkt wird EXIF `DateTimeOriginal` verwendet, nicht Datei- oder Upload-Zeit. Fehlt die Zeitzone, bleibt sie unbekannt; daraus folgt kein Beweis für eine bestimmte lokale Zeit.
+Fotos werden einzeln oder per Mehrfachauswahl hochgeladen, nicht als ZIP. Das Original bleibt erhalten; zusätzlich wird ein orientiertes, auf maximal 2400 px verkleinertes JPEG gespeichert. Je Datei gelten 25 MB und 40 MP. HEIC wird unterstützt. Doppelte Uploads werden nur bei identischen Bytes per SHA-256 erkannt. Für die Aufnahmezeit gilt: EXIF `DateTimeOriginal` hat Vorrang. Fehlt es, wird ein gültiger Zeitblock `_YYYYMMDD_HHMMSS` am Ende des Dateinamens übernommen und als **Dateiname** gekennzeichnet. Die Uploadzeit ist ein separates Feld. Fehlt die Zeitzone, bleibt sie unbekannt; die Einstellung Europe/Berlin für das Nachtfenster wird nicht auf diese Zeit übertragen. Ein manuell geänderter Zeitpunkt bekommt die Quelle **Manuell**.
 
-Der CSV-Export ist semikolongetrennt, UTF-8 mit BOM, mit deutschem Dezimalformat und einer Zeile pro angezeigtem Register und Foto. Beim Import in Excel die Spalte „Zählernummer“ ausdrücklich als Text importieren, damit führende Nullen erhalten bleiben. CSV selbst speichert keinen Spaltentyp.
+Der CSV-Export ist semikolongetrennt, UTF-8 mit BOM, mit deutschem Dezimalformat und einer Zeile pro Zähler, angezeigtem Register und Foto. Beim Import in Excel die Spalte „Zählernummer“ ausdrücklich als Text importieren, damit führende Nullen erhalten bleiben. CSV selbst speichert keinen Spaltentyp.
 
 Die App hat keine Authentifizierung und ist nur für ein vertrauenswürdiges LAN gedacht. Nicht direkt ins Internet exponieren; falls erforderlich, einen abgesicherten Reverse Proxy davor setzen. Die tatsächliche Zählergenauigkeit wurde nicht getestet: Vor produktiver Nutzung sind reale Testdaten und ein fachlicher Abgleich erforderlich.
+
+## Zählerfotos und handschriftliche Belege
+
+- **Mehrere Zähler:** Das Modell unterscheidet Zählerfoto, Ableseformular und sonstiges Dokument. Jeder Zähler erhält eigene Nummer, Art, Ablesewerte und Hinweise. Im Prüfdialog lassen sich Zähler und Werte hinzufügen oder entfernen.
+- **HT/NT und OBIS:** Sichtbare Bezeichnungen bleiben erhalten. HT/NT werden nicht automatisch in 1.8.1/1.8.2 umgeschrieben. Fehlt ein Register bei Strom, erscheint ein Prüfhinweis. Gas benötigt kein Stromregister.
+- **Dateiname als Hinweis:** Eine Kennung im Muster `_S<Nummer>_S2...` wird separat angezeigt und mit den Bilddaten verglichen. Sie ersetzt niemals automatisch eine abgeschnittene Zählernummer. Ein Nummernkonflikt muss vor der Bestätigung ausdrücklich geprüft werden. Leerzeichen und Trennzeichen werden beim Vergleich ignoriert.
+- **Drehung:** Die normale EXIF-Ausrichtung wird beim Upload berücksichtigt. Meldet das Modell eine andere Orientierung, erfolgt standardmäßig eine zweite Erkennung auf dem gedrehten Bild (maximal ein zusätzlicher Durchlauf pro Auftrag). Das benötigt zusätzliche GPU-Zeit und ist in den Einstellungen abschaltbar. Bei Fehlschlag bleibt die erste Erkennung erhalten und wird mit einem Hinweis versehen. Im Prüfdialog kann die Vorschau zusätzlich manuell um 90° gedreht werden. Danach kann erneut ausgelesen werden. Das Original bleibt unverändert. Eine manuelle Drehung nimmt eine bestehende Bestätigung zurück.
+- **Zwei unterschiedliche Zeitangaben:** Aufnahmezeit samt Quelle gehört zum Foto. Ein ausdrücklich beim Zählerstand notiertes Ablesedatum gehört zum jeweiligen Zähler. Ein Termin auf einem Anschreiben gilt nicht automatisch als Ablesedatum.
+- **Unvollständige Angaben:** Abgeschnittene oder unleserliche Werte bleiben leer. Entwürfe dürfen unvollständig sein; zum Bestätigen braucht jeder enthaltene Zähler eine Nummer, Art und gültige Werte mit passenden Einheiten. Prüfhinweise müssen zusätzlich quittiert werden. Bestätigt wird jeweils das gesamte Foto mit allen enthaltenen Zählern.
+
+Die Erkennung bleibt modellabhängig: insbesondere Handschrift, Reflexionen und fehlende Bildteile erfordern Sichtprüfung. Ein erfolgreicher technischer Test ist kein Nachweis einer bestimmten OCR-Trefferrate. Vertrauliche Beispielfotos werden nicht mit dem Quellcode veröffentlicht.
+
+### Update vorhandener Installationen
+
+Das neue Image mit **Re-pull image and redeploy** laden und das vorhandene Datenvolume beibehalten. Die Datenbank wird beim Start additiv erweitert: vorhandene Einzelzähler und Bestätigungszustände bleiben erhalten. Bei bereits hochgeladenen Bildern ohne Aufnahmezeit werden Dateiname-Hinweise einmalig ergänzt; später manuell entfernte Zeitangaben bleiben entfernt. Vor dem Update ein Backup des gestoppten Datenvolumes anlegen. Ein Downgrade auf die alte Einzelzähler-Version ist für neue Mehrzähler-Datensätze nicht geeignet.
+
+Bereits ausgelesene Fotos werden nicht automatisch neu an Ollama gesendet. Für eine neue Erkennung im Detaildialog **Erneut auslesen** wählen; bei bestätigten Fotos zunächst **Entwurf speichern**.
 
 ## Entwicklung lokal
 
@@ -86,9 +103,9 @@ Das maschinenlesbare API-Schema ist unter `/openapi.json` erreichbar. Keine Zuga
 - Eine Instanz mit genau einem Worker; nicht horizontal skalieren. SQLite-WAL und eine atomare Queue-Übernahme verhindern doppelte Verarbeitung innerhalb dieser Instanz.
 - Nachtfenster bestimmt, wann neue Nachtaufträge beginnen dürfen; ein bereits laufendes Foto wird zu Ende verarbeitet. Sofortaufträge dürfen auch tagsüber starten, eine globale Pause gilt für beide.
 - Ollama bekommt ein JSON-Schema, Temperatur 0 und die Bildvorschau. Das Modell wird nach jeder Anfrage freigegeben (`keep_alive=0s`), damit Hermes den Grafikspeicher wieder nutzen kann. Dies kann zusätzliche Ladezeit verursachen.
-- Jeder erkannte Datensatz benötigt manuelle Bestätigung. Modellfehler führen zu „Fehlgeschlagen“, nicht zu erfundenen Werten; Wiederholen erfolgt bewusst per Schaltfläche.
+- Jeder erkannte Datensatz benötigt manuelle Bestätigung. Technisch ungültige Modellantworten führen zu „Fehlgeschlagen“. Inhaltliche Erkennungsfehler bleiben trotz Schema möglich; Wiederholen erfolgt bewusst per Schaltfläche.
 - Keine automatische Verbrauchsberechnung, Stammdatenprüfung, Rollenverwaltung oder Cloudanbindung in dieser ersten Version.
-- Die Vorschau enthält keine EXIF-Metadaten; das unveränderte Original kann im Detaildialog heruntergeladen werden. Fotos mit mehreren Zählern sollten vor dem Upload getrennt werden: ein Zähler pro Foto.
+- Die Vorschau enthält keine EXIF-Metadaten; das unveränderte Original kann im Detaildialog heruntergeladen werden. Mehrere Zähler pro Foto oder Formular bleiben innerhalb eines Dokuments getrennte Datensätze.
 
 ## Quellen
 

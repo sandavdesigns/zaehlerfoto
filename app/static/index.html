@@ -198,6 +198,12 @@
               aria-hidden="true"
             ></span
           ></label>
+          <label class="switch-row"
+            >Fotos automatisch ausrichten<input
+              name="auto_rotate"
+              type="checkbox"
+            /><span class="switch" aria-hidden="true"></span>
+          </label>
         </div>
         <fieldset>
           <legend>Nachtfenster</legend>
@@ -249,60 +255,64 @@
           <figure>
             <img id="editImage" alt="Zählerfoto zur Prüfung" />
             <figcaption id="editFilename"></figcaption>
+            <p id="captureMetadata" class="job-meta"></p>
             <a id="originalDownload" class="text-button original-link" download
               >Original herunterladen</a
             >
           </figure>
           <div class="edit-fields">
-            <label
-              >Zählertyp<select name="meter_type">
-                <option value="">Unbekannt</option>
-                <option value="electricity">Strom</option>
-                <option value="gas">Gas</option>
-              </select></label
-            ><label
-              >Zählernummer<input
-                name="meter_number"
-                autocomplete="off" /></label
-            ><label
-              >Ablesezeitpunkt (ISO 8601)<input
-                name="captured_at"
-                type="text"
-                placeholder="2026-12-03T08:15:30+01:00"
-                aria-describedby="timestampHelp"
-              /><small id="timestampHelp"
-                >Mit Zeitzone eingeben, z. B. +01:00. Ein unveränderter
-                EXIF-Wert wird exakt beibehalten.</small
-              ></label
-            >
-            <div>
-              <div class="reading-label">
-                <span>Ablesewerte</span
-                ><button
-                  id="addReadingButton"
-                  type="button"
-                  class="text-button"
-                >
-                  + Wert hinzufügen
-                </button>
-              </div>
-              <div id="readings" class="readings"></div>
+            <div id="editWarnings" class="warning-banner" hidden></div>
+            <div class="document-fields">
+              <label
+                >Dokumenttyp<select name="document_type">
+                  <option value="unknown">Unbekannt</option>
+                  <option value="meter_photo">Zählerfoto</option>
+                  <option value="reading_form">Ableseformular</option>
+                  <option value="other">Sonstiges</option>
+                </select></label
+              >
+              <label
+                >Erfassungszeitpunkt (optional)<input
+                  name="captured_at"
+                  type="text"
+                  placeholder="2026-12-03T08:15:30+01:00"
+                  aria-describedby="timestampHelp"
+                /><small id="timestampHelp"
+                  >Quelle und Zeitzone werden beim Foto getrennt angezeigt. Bei
+                  Zeit ohne Offset bleibt die Zeitzone unbekannt.</small
+                ></label
+              >
+              <label
+                >Notiz zum Dokument<textarea
+                  name="notes"
+                  rows="2"
+                  placeholder="Optionale Anmerkung zum gesamten Beleg"
+                ></textarea>
+              </label>
             </div>
-            <label
-              >Notiz<textarea
-                name="notes"
-                rows="3"
-                placeholder="Optionale Anmerkung"
-              ></textarea>
-            </label>
+            <div class="meter-editor-head">
+              <span>Zähler auf diesem Beleg</span
+              ><button id="addMeterButton" type="button" class="text-button">
+                + Zähler hinzufügen
+              </button>
+            </div>
+            <div id="meters" class="meters"></div>
           </div>
         </div>
         <div id="editError" class="messages" aria-live="polite"></div>
+        <label id="warningsAcknowledgement" class="acknowledgement" hidden
+          ><input name="warnings_acknowledged" type="checkbox" /> Ich habe die
+          Hinweise geprüft und bestätige die Daten dennoch.</label
+        >
         <div class="modal-actions">
           <button id="deleteJobButton" class="button danger" type="button">
             Löschen</button
           ><button id="retryJobButton" class="button secondary" type="button">
             Erneut auslesen</button
+          ><button id="rotateLeftButton" class="button ghost" type="button">
+            ↶ 90°</button
+          ><button id="rotateRightButton" class="button ghost" type="button">
+            ↷ 90°</button
           ><button
             id="saveDraftButton"
             class="button secondary"
@@ -321,13 +331,60 @@
         </div>
       </form>
     </dialog>
+    <template id="meterTemplate"
+      ><section class="meter-card">
+        <div class="meter-card-head">
+          <strong class="meter-card-title">Zähler</strong
+          ><button class="remove-meter text-button" type="button">
+            Zähler entfernen
+          </button>
+        </div>
+        <div class="field-row">
+          <label
+            >Zählertyp<select data-key="meter_type">
+              <option value="">Unbekannt</option>
+              <option value="electricity">Strom</option>
+              <option value="gas">Gas</option>
+            </select></label
+          ><label
+            >Zählernummer<input data-key="meter_number" autocomplete="off"
+          /></label>
+        </div>
+        <label
+          >Ablesedatum auf Beleg (optional)<input
+            data-key="reading_date"
+            type="date"
+        /></label>
+        <div>
+          <div class="reading-label">
+            <span>Ablesewerte</span
+            ><button class="add-reading text-button" type="button">
+              + Wert hinzufügen
+            </button>
+          </div>
+          <div class="readings"></div>
+        </div>
+        <label
+          >Notiz zu diesem Zähler<textarea
+            data-key="notes"
+            rows="2"
+            placeholder="Optionale Anmerkung"
+          ></textarea>
+        </label></section
+    ></template>
     <template id="readingTemplate"
       ><div class="reading-row">
-        <input data-key="register" placeholder="Register (z. B. 1.8.0)" /><input
+        <input
+          data-key="register"
+          aria-label="Register oder Tarif"
+          placeholder="Register (z. B. 1.8.0, HT, NT)"
+        /><input
           data-key="value"
+          aria-label="Zählerstand"
           placeholder="Wert"
           inputmode="decimal"
-        /><select data-key="unit">
+        /><select data-key="unit" aria-label="Einheit">
+          <option value="">Unbekannt</option>
           <option value="kWh">kWh</option>
           <option value="m³">m³</option></select
         ><button
